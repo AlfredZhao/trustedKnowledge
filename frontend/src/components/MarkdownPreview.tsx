@@ -78,6 +78,10 @@ export const MarkdownPreview = memo(
       if (sourceLine === undefined || sourceLine === null || !previewRef.current) return;
 
       const preview = previewRef.current;
+      // Responsive workspaces can keep a second preview mounted inside a
+      // CSS-hidden desktop/mobile container. Only the visible instance may
+      // reposition the page or Sheet scroll container.
+      if (preview.getClientRects().length === 0) return;
       const blocks = Array.from(preview.querySelectorAll<HTMLElement>("[data-markdown-source-start]"));
       const exactLineTargets = Array.from(preview.querySelectorAll<HTMLElement>(`[data-markdown-source-line="${sourceLine}"]`));
       const target = exactLineTargets.find((element) => element.tagName === "IMG") ?? exactLineTargets[0] ?? blocks.find((element) => {
@@ -93,18 +97,27 @@ export const MarkdownPreview = memo(
       let isActive = true;
       let hasUserInteracted = false;
       let frameId: number | null = null;
+      let nestedFrameId: number | null = null;
+      let interactionTimer: number | null = null;
       const stopAutoPositioning = () => {
         hasUserInteracted = true;
       };
       const positionTarget = () => {
-        if (!isActive || hasUserInteracted) return;
+        if (!isActive || hasUserInteracted || preview.getClientRects().length === 0) return;
         target.scrollIntoView({ block: "center" });
       };
       const schedulePositioning = () => {
         if (frameId !== null) window.cancelAnimationFrame(frameId);
+        if (nestedFrameId !== null) window.cancelAnimationFrame(nestedFrameId);
         frameId = window.requestAnimationFrame(() => {
           frameId = null;
-          positionTarget();
+          // The trusted-factory editor and mobile Sheet both replace a large
+          // subtree during the view switch. A second frame lets the outer
+          // scroll container finish its layout before centering the source line.
+          nestedFrameId = window.requestAnimationFrame(() => {
+            nestedFrameId = null;
+            positionTarget();
+          });
         });
       };
       const stopAfterImageLayoutSettles = window.setTimeout(() => {
@@ -121,16 +134,26 @@ export const MarkdownPreview = memo(
           image.addEventListener("error", schedulePositioning);
         }
       });
-      window.addEventListener("wheel", stopAutoPositioning, { capture: true, passive: true });
-      window.addEventListener("touchstart", stopAutoPositioning, { capture: true, passive: true });
-      window.addEventListener("pointerdown", stopAutoPositioning, { capture: true, passive: true });
-      window.addEventListener("keydown", stopAutoPositioning, true);
+      const resizeObserver = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(schedulePositioning);
+      resizeObserver?.observe(preview);
+      // Do not let the same keyboard event that opened the preview immediately
+      // mark auto-positioning as user interaction.
+      interactionTimer = window.setTimeout(() => {
+        interactionTimer = null;
+        window.addEventListener("wheel", stopAutoPositioning, { capture: true, passive: true });
+        window.addEventListener("touchstart", stopAutoPositioning, { capture: true, passive: true });
+        window.addEventListener("pointerdown", stopAutoPositioning, { capture: true, passive: true });
+        window.addEventListener("keydown", stopAutoPositioning, true);
+      }, 0);
       schedulePositioning();
 
       return () => {
         isActive = false;
         if (frameId !== null) window.cancelAnimationFrame(frameId);
+        if (nestedFrameId !== null) window.cancelAnimationFrame(nestedFrameId);
+        if (interactionTimer !== null) window.clearTimeout(interactionTimer);
         window.clearTimeout(stopAfterImageLayoutSettles);
+        resizeObserver?.disconnect();
         images.forEach((image) => {
           image.removeEventListener("load", schedulePositioning);
           image.removeEventListener("error", schedulePositioning);

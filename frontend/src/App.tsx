@@ -356,7 +356,7 @@ const OVERVIEW_KEYWORD_SEARCH_CATEGORIES: OverviewSearchCategory[] = [
   { view: "workbench", label: "可信知识" },
   { view: "todos", label: "待办事项" },
   { view: "englishMaterials", label: "英语素材" },
-  { view: "blogFactory", label: "博客工厂" },
+  { view: "blogFactory", label: "可信工厂" },
   { view: "currentRecords", label: "当前记录" },
   { view: "history", label: "历史查询" },
   { view: "personalSecrets", label: "个人机密" },
@@ -365,7 +365,7 @@ const OVERVIEW_KEYWORD_SEARCH_CATEGORIES: OverviewSearchCategory[] = [
 
 const OVERVIEW_SEMANTIC_SEARCH_CATEGORIES: OverviewSearchCategory[] = [
   { view: "englishMaterials", label: "英语素材" },
-  { view: "blogFactory", label: "博客工厂" },
+  { view: "blogFactory", label: "可信工厂" },
   { view: "history", label: "历史查询" },
 ];
 import type {
@@ -1764,22 +1764,22 @@ function App() {
         if (!jobKnowledgeId) {
           setFactoryCodexJobId(null);
           setFactoryCodexKnowledgeId(null);
-          setFactoryCodexStatus("模型加工完成，但缺少源知识 ID，未自动发送到博客工厂。");
+          setFactoryCodexStatus("模型加工完成，但缺少源知识 ID，未自动发送到可信工厂。");
           setFactoryCopyError("缺少源知识 ID，请重新选择知识后再复制保存。");
           return;
         }
 
         setIsFactoryAutoSaving(true);
-        setFactoryCodexStatus("模型加工完成，正在自动发送到博客工厂...");
+        setFactoryCodexStatus("模型加工完成，正在自动发送到可信工厂...");
         try {
           await saveFactoryTaskToBlogFactory(jobKnowledgeId, taskContent);
           if (cancelled) return;
           setFactoryCopyError(null);
-          setFactoryCodexStatus("模型加工完成，已自动发送到博客工厂。");
+          setFactoryCodexStatus("模型加工完成，已自动发送到可信工厂。");
         } catch (error) {
           if (cancelled) return;
-          setFactoryCopyError(error instanceof Error ? `自动发送到博客工厂失败：${error.message}` : "自动发送到博客工厂失败。");
-          setFactoryCodexStatus("模型加工完成，但自动发送到博客工厂失败。");
+          setFactoryCopyError(error instanceof Error ? `自动发送到可信工厂失败：${error.message}` : "自动发送到可信工厂失败。");
+          setFactoryCodexStatus("模型加工完成，但自动发送到可信工厂失败。");
         } finally {
           if (!cancelled) {
             setIsFactoryAutoSaving(false);
@@ -2963,7 +2963,7 @@ function App() {
           selectedSearchCategories.has("blogFactory")
             ? fetchBlogFactoryItems({ semanticQuery: query, limit, offset: 0 }).then((data): OverviewSearchGroup => ({
                 view: "blogFactory",
-                label: "博客工厂",
+                label: "可信工厂",
                 total: data.total,
                 items: data.items.map((item) => ({
                   id: item.id,
@@ -3019,7 +3019,7 @@ function App() {
           selectedSearchCategories.has("blogFactory")
             ? fetchBlogFactoryItems({ query, limit, offset: 0 }).then((data): OverviewSearchGroup => ({
                 view: "blogFactory",
-                label: "博客工厂",
+                label: "可信工厂",
                 total: data.total,
                 items: data.items.map((item) => ({
                   id: item.id,
@@ -3178,12 +3178,12 @@ function App() {
     && !isDetailLoading,
   );
   const sendKnowledgeToBlogFactoryHint = draft.blog_status === "跳过"
-    ? "跳过状态的知识不能送入博客工厂，请先修改并保存状态。"
+    ? "跳过状态的知识不能送入可信工厂，请先修改并保存状态。"
     : hasUnsavedKnowledgeChanges
-      ? "请先保存当前修改，再送入博客工厂。"
+      ? "请先保存当前修改，再送入可信工厂。"
       : isDetailLoading
         ? "正在读取完整详情。"
-        : "送入博客工厂";
+        : "送入可信工厂";
 
   // Event handlers and data mutations.
   async function handleSubmit(event: React.FormEvent<HTMLFormElement>) {
@@ -3311,14 +3311,14 @@ function App() {
       setIsMobileBlogFactoryDetailOpen(true);
       setBlogFactorySendBackNotice(
         factoryItem.reused_existing
-          ? "该知识已存在博客工厂任务，已打开现有记录；任务内容未被重复覆盖。"
-          : "已从信息录入送入博客工厂。",
+          ? "该知识已存在可信工厂任务，已打开现有记录；任务内容未被重复覆盖。"
+          : "已从信息录入送入可信工厂。",
       );
       setBlogFactoryRefreshToken((current) => current + 1);
       setIsMobileKnowledgeEditorOpen(false);
       setActiveView("blogFactory");
     } catch (error) {
-      const message = error instanceof Error ? error.message : "送入博客工厂失败，请稍后重试。";
+      const message = error instanceof Error ? error.message : "送入可信工厂失败，请稍后重试。";
       setSaveError(message);
       throw new Error(message);
     } finally {
@@ -3672,7 +3672,7 @@ function App() {
     try {
       if (factorySavedKnowledgeId !== factorySelectedId) {
         await saveFactoryTaskToBlogFactory(factorySelectedId, taskContent);
-        setFactoryCodexStatus("已复制，并已发送到博客工厂。");
+        setFactoryCodexStatus("已复制，并已发送到可信工厂。");
       }
       setFactoryCopyError(null);
       setHasCopiedFactoryTask(true);
@@ -3680,7 +3680,7 @@ function App() {
     } catch (error) {
       setHasCopiedFactoryTask(false);
       setFactoryCopyError(
-        error instanceof Error ? `已复制，但保存到博客工厂失败：${error.message}` : "已复制，但保存到博客工厂失败。",
+        error instanceof Error ? `已复制，但保存到可信工厂失败：${error.message}` : "已复制，但保存到可信工厂失败。",
       );
     } finally {
       setIsFactoryCopySaving(false);
@@ -3753,7 +3753,7 @@ function App() {
       setBlogFactoryError(null);
     } catch (error) {
       if (requestId !== blogFactoryDetailRequestRef.current) return;
-      setBlogFactoryError(error instanceof Error ? error.message : "读取博客工厂记录失败，请稍后重试。");
+      setBlogFactoryError(error instanceof Error ? error.message : "读取可信工厂记录失败，请稍后重试。");
     } finally {
       if (requestId === blogFactoryDetailRequestRef.current) {
         setIsBlogFactoryDetailLoading(false);
@@ -4028,7 +4028,7 @@ function App() {
         setBlogFactoryRefreshToken((current) => current + 1);
       }
     } catch (error) {
-      setBlogFactoryEditError(error instanceof Error ? error.message : "博客工厂任务删除失败，请稍后重试。");
+      setBlogFactoryEditError(error instanceof Error ? error.message : "可信工厂任务删除失败，请稍后重试。");
     } finally {
       setIsBlogFactoryDeleting(false);
     }
@@ -4708,7 +4708,7 @@ function App() {
       if (mode === "enhanced") {
         await copyMarkdownAsEnhancedRichText(markdown, {
           downloadFileName: buildBlogFactoryArticleExportFileName(selectedBlogFactoryItem?.id ?? null, selectedBlogFactoryItem?.article_title, markdown),
-          documentTitle: selectedBlogFactoryItem?.article_title ?? extractMarkdownHeading(markdown) ?? "博客工厂文章",
+          documentTitle: selectedBlogFactoryItem?.article_title ?? extractMarkdownHeading(markdown) ?? "可信工厂文章",
           summary: selectedBlogFactoryItem?.assist_summary,
           coverPrompt: selectedBlogFactoryItem?.cover_prompt_snapshot,
         });
@@ -6856,16 +6856,16 @@ function App() {
       />
       <AppConfirmDialog
         confirmLabel={isBlogFactoryDeleting ? "删除中" : "确认删除"}
-        description="此操作只删除博客工厂任务记录，不会删除原可信知识内容。删除后无法从界面撤销。"
+        description="此操作只删除可信工厂任务记录，不会删除原可信知识内容。删除后无法从界面撤销。"
         icon={<Trash2 size={19} />}
         isOpen={blogFactoryDeleteTarget !== null}
         isPending={isBlogFactoryDeleting}
         target={
           blogFactoryDeleteTarget
-            ? `博客工厂任务 #${blogFactoryDeleteTarget.id} / 知识 #${blogFactoryDeleteTarget.knowledge_id}`
+            ? `可信工厂任务 #${blogFactoryDeleteTarget.id} / 知识 #${blogFactoryDeleteTarget.knowledge_id}`
             : ""
         }
-        title="确认删除博客工厂任务"
+        title="确认删除可信工厂任务"
         tone="danger"
         onCancel={() => {
           if (!isBlogFactoryDeleting) setBlogFactoryDeleteTarget(null);
@@ -8593,8 +8593,8 @@ function getMarkdownSourceLine(markdown: string, selectionStart: number) {
   return markdown.slice(0, selectionStart).split("\n").length - 1;
 }
 
-function useMarkdownEditorPreview(markdown: string, recordId: number | null) {
-  const [view, setView] = useState<"edit" | "preview">("edit");
+function useMarkdownEditorPreview(markdown: string, recordId: number | null, initialView: "edit" | "preview" = "edit") {
+  const [view, setView] = useState<"edit" | "preview">(initialView);
   const [previewSourceLine, setPreviewSourceLine] = useState<number | null>(null);
   const editorRef = useRef<MarkdownImageTextareaHandle | null>(null);
   const viewportRef = useRef<MarkdownEditorViewport | null>(null);
@@ -8602,10 +8602,10 @@ function useMarkdownEditorPreview(markdown: string, recordId: number | null) {
   useEffect(() => {
     // A viewport belongs to one record only. Do not use a previous record's
     // caret line when the user selects another item while previewing.
-    setView("edit");
+    setView(initialView);
     setPreviewSourceLine(null);
     viewportRef.current = null;
-  }, [recordId]);
+  }, [initialView, recordId]);
 
   useEffect(() => {
     if (view !== "edit" || !viewportRef.current) return;
@@ -9289,7 +9289,7 @@ function KnowledgeForm({
       await onSendToBlogFactory(sendToBlogFactoryDraft.trim());
       setIsSendToBlogFactoryDialogOpen(false);
     } catch (error) {
-      setSendToBlogFactoryError(error instanceof Error ? error.message : "送入博客工厂失败，请稍后重试。");
+      setSendToBlogFactoryError(error instanceof Error ? error.message : "送入可信工厂失败，请稍后重试。");
     }
   }
 
@@ -9620,7 +9620,7 @@ function KnowledgeForm({
               onClick={openSendToBlogFactoryDialog}
             >
               {isSendingToBlogFactory ? <Loader2 className="animate-spin" size={18} /> : <Send size={18} />}
-              {isSendingToBlogFactory ? "送入中" : "送入博客工厂"}
+              {isSendingToBlogFactory ? "送入中" : "送入可信工厂"}
             </button>
           ) : null}
 
@@ -9726,17 +9726,17 @@ function KnowledgeForm({
               <div>
                 <div className="flex items-center gap-2 text-sm text-sky-200">
                   <Send size={17} />
-                  信息录入 → 博客工厂
+                  信息录入 → 可信工厂
                 </div>
                 <h3 id="send-to-blog-factory-title" className="mt-2 text-lg font-semibold text-slate-50">
-                  确认送入博客工厂？
+                  确认送入可信工厂？
                 </h3>
               </div>
               <button
                 className="grid h-9 w-9 shrink-0 place-items-center rounded-lg border border-white/10 text-slate-400 transition hover:text-slate-100 disabled:cursor-not-allowed disabled:opacity-50"
                 disabled={isSendingToBlogFactory}
                 type="button"
-                aria-label="取消送入博客工厂"
+                aria-label="取消送入可信工厂"
                 onClick={() => setIsSendToBlogFactoryDialogOpen(false)}
               >
                 <X size={17} />
@@ -9744,7 +9744,7 @@ function KnowledgeForm({
             </div>
 
             <p className="mt-4 text-sm leading-6 text-slate-400">
-              以下内容将作为博客工厂的任务正文。确认后源知识状态会同步为“已发布”，但不会直接发布到外部博客。
+              以下内容将作为可信工厂的任务正文。确认后源知识状态会同步为“已发布”，但不会直接发布到外部博客。
             </p>
 
             <div className="mt-4">
@@ -10546,7 +10546,7 @@ function KnowledgeFactory({
                   : "border-white/10 bg-white/[0.035] text-slate-300 hover:border-mint-300/30 hover:text-mint-300"
               }`}
               disabled={!task || isCopySaving || isAutoSaving}
-              title={isAutoSaving ? "正在发送到博客工厂" : isCopySaving ? "正在复制" : hasCopied ? "已复制" : "复制加工结果"}
+              title={isAutoSaving ? "正在发送到可信工厂" : isCopySaving ? "正在复制" : hasCopied ? "已复制" : "复制加工结果"}
               type="button"
               onClick={() => onCopyTask(taskView)}
             >
@@ -10951,7 +10951,15 @@ function BlogFactoryRecords({
   const [isFiltersExpanded, setIsFiltersExpanded] = useState(false);
   const [semanticQueryDraft, setSemanticQueryDraft] = useState(filters.semanticQuery);
   const [isTaskListCollapsed, setIsTaskListCollapsed] = useState(false);
+  const isDesktopDetailViewport = useMediaQuery("(min-width: 1024px)");
   const [isTaskContentEditing, setIsTaskContentEditing] = useState(false);
+  const {
+    editorRef: taskContentEditorRef,
+    previewSourceLine: taskContentPreviewSourceLine,
+    setDisplay: setTaskContentDisplay,
+    view: taskContentView,
+  } = useMarkdownEditorPreview(editDraft.taskContent, selectedItem?.id ?? null, "preview");
+  const markdownViewShortcutLabel = getMarkdownViewToggleShortcutLabel();
   const [isMaskToolsExpanded, setIsMaskToolsExpanded] = useState(false);
   const [assistView, setAssistView] = useState<"summary" | "coverPrompt">("summary");
   const [assistCopiedTarget, setAssistCopiedTarget] = useState<"summary" | "coverPrompt" | null>(null);
@@ -11085,17 +11093,43 @@ function BlogFactoryRecords({
   function handleCancelTaskContentEditing() {
     if (selectedItem) onEditDraftChange(blogFactoryItemToEditDraft(selectedItem));
     setIsTaskContentEditing(false);
+    setTaskContentDisplay("preview");
     setIsMaskToolsExpanded(false);
     setAssistError(null);
+  }
+
+  function beginTaskContentEditing() {
+    setIsMaskToolsExpanded(false);
+    setIsTaskContentEditing(true);
+    setTaskContentDisplay("edit");
   }
 
   async function handleSaveTaskContent() {
     const saved = await onSaveItem();
     if (saved) {
       setIsTaskContentEditing(false);
+      setTaskContentDisplay("preview");
       setIsMaskToolsExpanded(false);
     }
   }
+
+  useEffect(() => {
+    if (!selectedItem) return;
+
+    function handleKeyDown(event: KeyboardEvent) {
+      if (event.defaultPrevented || !isMarkdownViewToggleShortcut(event) || isRecordSaving || isDeleting) return;
+      if (!isDesktopDetailViewport && !isMobileDetailOpen) return;
+      event.preventDefault();
+      if (!isTaskContentEditing) {
+        beginTaskContentEditing();
+        return;
+      }
+      setTaskContentDisplay(taskContentView === "edit" ? "preview" : "edit");
+    }
+
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [isDeleting, isDesktopDetailViewport, isMobileDetailOpen, isRecordSaving, isTaskContentEditing, selectedItem, taskContentView]);
 
   useEffect(() => {
     if (!pendingContentAssistTarget) return;
@@ -11290,7 +11324,7 @@ function BlogFactoryRecords({
           <button
             className="flex h-9 items-center justify-center gap-2 rounded-lg border border-white/10 bg-white/[0.035] px-3 text-xs text-slate-300 transition hover:border-mint-300/30 hover:text-mint-300 disabled:cursor-not-allowed disabled:text-slate-600"
             disabled={!canSelectPrevious}
-            title="上一条博客工厂任务"
+            title="上一条可信工厂任务"
             type="button"
             onClick={() => onSelectAdjacent("previous")}
           >
@@ -11300,7 +11334,7 @@ function BlogFactoryRecords({
           <button
             className="flex h-9 items-center justify-center gap-2 rounded-lg border border-white/10 bg-white/[0.035] px-3 text-xs text-slate-300 transition hover:border-mint-300/30 hover:text-mint-300 disabled:cursor-not-allowed disabled:text-slate-600"
             disabled={!canSelectNext}
-            title="下一条博客工厂任务"
+            title="下一条可信工厂任务"
             type="button"
             onClick={() => onSelectAdjacent("next")}
           >
@@ -11374,7 +11408,7 @@ function BlogFactoryRecords({
             </div>
 
             <div className="rounded-lg border border-white/10 bg-white/[0.02] px-3 py-3 text-sm leading-6 text-slate-400">
-              发送到博客工厂后，源知识内容状态会自动同步为“已发布”；待处理任务可将当前任务内容发回知识加工再次生成。
+              发送到可信工厂后，源知识内容状态会自动同步为“已发布”；待处理任务可将当前任务内容发回知识加工再次生成。
             </div>
           </div>
 
@@ -11462,20 +11496,33 @@ function BlogFactoryRecords({
                           : "复制裸文本"}
                   </button>
                   <button
+                    aria-keyshortcuts={/Macintosh|Mac OS X/.test(navigator.userAgent) ? "Meta+Backslash" : "Control+Backslash"}
                     className={`flex h-9 items-center gap-2 rounded-lg border px-3 text-xs transition disabled:cursor-not-allowed disabled:text-slate-600 ${
                       isTaskContentEditing
                         ? "border-mint-300/30 bg-mint-300/14 text-mint-300"
                         : "border-white/10 bg-white/[0.035] text-slate-300 hover:border-mint-300/30 hover:text-mint-300"
                     }`}
                     disabled={isRecordSaving || isDeleting}
+                    title={
+                      !isTaskContentEditing || taskContentView === "preview"
+                        ? `切换到编辑（${markdownViewShortcutLabel}）`
+                        : `切换到 Markdown 预览（${markdownViewShortcutLabel}）`
+                    }
                     type="button"
                     onClick={() => {
-                      setIsMaskToolsExpanded(false);
-                      setIsTaskContentEditing(true);
+                      if (!isTaskContentEditing) {
+                        beginTaskContentEditing();
+                        return;
+                      }
+                      setTaskContentDisplay(taskContentView === "edit" ? "preview" : "edit");
                     }}
                   >
-                    <Pencil size={15} />
-                    {isTaskContentEditing ? "编辑中" : "编辑任务内容"}
+                    {isTaskContentEditing && taskContentView === "edit" ? <FileText size={15} /> : <Pencil size={15} />}
+                    {!isTaskContentEditing
+                      ? "编辑任务内容"
+                      : taskContentView === "edit"
+                        ? "Markdown 预览"
+                        : "返回编辑"}
                   </button>
                   <BlogFactoryAiReview
                     key={`blog-factory-review-${selectedItem.id}`}
@@ -11488,8 +11535,7 @@ function BlogFactoryRecords({
                     onApply={(targetItemId, expectedTaskContent, taskContent) => {
                       if (selectedItem.id !== targetItemId || editDraft.taskContent !== expectedTaskContent) return false;
                       onEditDraftChange({ ...editDraft, taskContent });
-                      setIsTaskContentEditing(true);
-                      setIsMaskToolsExpanded(false);
+                      beginTaskContentEditing();
                       return true;
                     }}
                   />
@@ -11504,8 +11550,7 @@ function BlogFactoryRecords({
                     onApply={(targetItemId, expectedTaskContent, taskContent) => {
                       if (selectedItem.id !== targetItemId || editDraft.taskContent !== expectedTaskContent) return false;
                       onEditDraftChange({ ...editDraft, taskContent });
-                      setIsTaskContentEditing(true);
-                      setIsMaskToolsExpanded(false);
+                      beginTaskContentEditing();
                       return true;
                     }}
                   />
@@ -11611,15 +11656,22 @@ function BlogFactoryRecords({
                     ) : null}
                   </div>
                 ) : null}
-                <MarkdownImageTextarea
-                  className="control min-h-[420px] resize-y font-mono text-xs leading-6 text-slate-200"
-                  value={editDraft.taskContent}
-                  onChange={(taskContent) => onEditDraftChange({ ...editDraft, taskContent })}
-                  saveShortcut={{
-                    disabled: !canSaveItem,
-                    onSave: handleSaveTaskContent,
-                  }}
-                />
+                {taskContentView === "edit" ? (
+                  <MarkdownImageTextarea
+                    ref={taskContentEditorRef}
+                    className="control min-h-[420px] resize-y font-mono text-xs leading-6 text-slate-200"
+                    value={editDraft.taskContent}
+                    onChange={(taskContent) => onEditDraftChange({ ...editDraft, taskContent })}
+                    saveShortcut={{
+                      disabled: !canSaveItem,
+                      onSave: handleSaveTaskContent,
+                    }}
+                  />
+                ) : editDraft.taskContent.trim() ? (
+                  <MarkdownPreview markdown={editDraft.taskContent} sourceLine={taskContentPreviewSourceLine} showSlides />
+                ) : (
+                  <p className="min-h-[420px] whitespace-pre-wrap break-words text-sm leading-7 text-slate-500 [overflow-wrap:anywhere]">未记录</p>
+                )}
                 {maskNotice ? (
                   <div className="rounded-lg border border-mint-300/20 bg-mint-300/10 px-3 py-2 text-xs leading-6 text-mint-100">{maskNotice}</div>
                 ) : null}
@@ -12120,7 +12172,7 @@ function BlogFactoryRecords({
               <ClipboardList size={17} />
               AI_BLOG_FACTORY
             </div>
-            <h2 className="text-xl font-semibold text-slate-50">博客工厂任务</h2>
+            <h2 className="text-xl font-semibold text-slate-50">可信工厂任务</h2>
           </div>
           <div className="rounded-lg border border-white/10 bg-white/[0.035] px-3 py-2 text-sm text-slate-300">
             {total} 条匹配
@@ -12260,7 +12312,7 @@ function BlogFactoryRecords({
           <div className="rounded-lg border border-amberline/25 bg-amberline/10 p-4">
             <div className="mb-2 flex items-center gap-2 text-sm font-medium text-amberline">
               <TriangleAlert size={16} />
-              博客工厂读取失败
+              可信工厂读取失败
             </div>
             <p className="text-sm leading-6 text-amber-100/80">{loadError}</p>
           </div>
@@ -12393,20 +12445,22 @@ function BlogFactoryRecords({
         ) : null}
       </section>
 
-      <aside className="hidden min-w-0 rounded-lg border border-white/10 bg-ink-900/64 p-4 backdrop-blur-xl lg:block">
-        {renderDetailPanel()}
-      </aside>
-
-      <MobileEditorSheet
-        icon={<FileText size={17} />}
-        isBusy={isDetailLoading || isStatusSaving || isRecordSaving || isSendingToProcessing || isArticleSaving || isDeleting}
-        isOpen={isMobileDetailOpen && selectedItem !== null}
-        label="Record Detail"
-        title="博客工厂任务详情"
-        onClose={onCloseMobileDetail}
-      >
-        <div className="rounded-lg border border-white/10 bg-ink-900/64 p-4">{renderDetailPanel()}</div>
-      </MobileEditorSheet>
+      {isDesktopDetailViewport ? (
+        <aside className="min-w-0 rounded-lg border border-white/10 bg-ink-900/64 p-4 backdrop-blur-xl">
+          {renderDetailPanel()}
+        </aside>
+      ) : (
+        <MobileEditorSheet
+          icon={<FileText size={17} />}
+          isBusy={isDetailLoading || isStatusSaving || isRecordSaving || isSendingToProcessing || isArticleSaving || isDeleting}
+          isOpen={isMobileDetailOpen && selectedItem !== null}
+          label="Record Detail"
+          title="可信工厂任务详情"
+          onClose={onCloseMobileDetail}
+        >
+          <div className="rounded-lg border border-white/10 bg-ink-900/64 p-4">{renderDetailPanel()}</div>
+        </MobileEditorSheet>
+      )}
     </div>
   );
 }
@@ -18330,6 +18384,20 @@ function TrustPanel({
 
 function isMobileViewport() {
   return window.matchMedia("(max-width: 768px), (pointer: coarse)").matches;
+}
+
+function useMediaQuery(query: string) {
+  const [matches, setMatches] = useState(() => window.matchMedia(query).matches);
+
+  useEffect(() => {
+    const mediaQuery = window.matchMedia(query);
+    const handleChange = (event: MediaQueryListEvent) => setMatches(event.matches);
+    setMatches(mediaQuery.matches);
+    mediaQuery.addEventListener("change", handleChange);
+    return () => mediaQuery.removeEventListener("change", handleChange);
+  }, [query]);
+
+  return matches;
 }
 
 function isEditableElement(element: EventTarget | Element | null): element is HTMLElement {

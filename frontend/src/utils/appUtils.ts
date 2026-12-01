@@ -2171,7 +2171,7 @@ export function buildBlogFactoryTaskExportFileName(itemId: number | null, knowle
 }
 
 export function buildBlogFactoryTaskDocumentTitle(itemId: number | null, knowledgeId: number | null) {
-  return `博客工厂任务 ${itemId ?? "任务"} / 知识 ${knowledgeId ?? "知识"}`;
+  return `可信工厂任务 ${itemId ?? "任务"} / 知识 ${knowledgeId ?? "知识"}`;
 }
 
 export function extractMarkdownHeading(markdown: string) {

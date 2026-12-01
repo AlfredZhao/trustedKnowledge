@@ -81,6 +81,26 @@ test("manual separators never split code, formulas or comments", async ({ page }
   expect(result.rule.breaks).toEqual([]);
 });
 
+test("cursor preview positions the visible responsive preview at the editor source line", async ({ page }) => {
+  const markdown = Array.from({ length: 80 }, (_value, index) => `## 段落 ${index}\n\n正文 ${index}`).join("\n\n");
+  const caret = markdown.indexOf("正文 60");
+  const sourceLine = markdown.slice(0, caret).split("\n").length - 1;
+  await loadContent(page, markdown, caret);
+  await page.getByRole("button", { name: "光标预览" }).click();
+
+  const previewScroll = page.getByTestId("preview-scroll");
+  const target = previewScroll.locator(`[data-markdown-source-start="${sourceLine}"]`);
+  await expect(target).toHaveCount(1);
+  await expect.poll(() => previewScroll.evaluate((element) => element.scrollTop)).toBeGreaterThan(0);
+  const position = await target.evaluate((element) => {
+    const targetRect = element.getBoundingClientRect();
+    const scrollRect = element.closest<HTMLElement>("[data-testid='preview-scroll']")!.getBoundingClientRect();
+    return { top: targetRect.top, bottom: targetRect.bottom, scrollTop: scrollRect.top, scrollBottom: scrollRect.bottom };
+  });
+  expect(position.top).toBeGreaterThanOrEqual(position.scrollTop);
+  expect(position.bottom).toBeLessThanOrEqual(position.scrollBottom);
+});
+
 test("LaTeX backslash delimiters and table commands render through the shared Markdown pipeline", async ({ page }) => {
   const result = await page.evaluate(() => {
     const { markdownToHtml } = (window as any).slidesTest;

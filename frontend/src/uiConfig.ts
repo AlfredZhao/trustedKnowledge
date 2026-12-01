@@ -58,7 +58,7 @@ export const FUNCTION_NAV_ITEMS: FunctionNavItem[] = [
   { icon: ChartLine, label: "总览", view: "overview" },
   { icon: BookOpenCheck, label: "信息录入", view: "workbench" },
   { icon: FlaskConical, label: "知识加工", view: "factory" },
-  { icon: ClipboardList, label: "博客工厂", view: "blogFactory" },
+  { icon: ClipboardList, label: "可信工厂", view: "blogFactory" },
   { icon: ClipboardCheck, label: "待办事项", view: "todos" },
   { icon: KeyRound, label: "个人机密", view: "personalSecrets" },
   { icon: FilePlus2, label: "当前记录", view: "currentRecords" },

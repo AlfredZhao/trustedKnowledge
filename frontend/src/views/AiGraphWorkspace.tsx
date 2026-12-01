@@ -76,7 +76,7 @@ const graphNodeDefinitions: GraphNode[] = [
   },
   {
     id: "blogFactory",
-    label: "博客工厂",
+    label: "可信工厂",
     subtitle: "Publishing Flow",
     description: "承接知识加工结果，维护文章、封面提示词、博客发布配置与发布状态。",
     group: "content",
@@ -128,7 +128,7 @@ const graphNodeDefinitions: GraphNode[] = [
     id: "skills",
     label: "智能编排",
     subtitle: "AI Orchestration",
-    description: "编排 Agent 与可调用 Skill，向知识加工、博客工厂增强/审阅和 AI 问数提供受控提示词能力。",
+    description: "编排 Agent 与可调用 Skill，向知识加工、可信工厂增强/审阅和 AI 问数提供受控提示词能力。",
     group: "ai",
     x: 770,
     y: 165,
@@ -486,7 +486,7 @@ export default function AiGraphWorkspace({ onOpenView }: { onOpenView: (view: Ap
                 推荐阅读路径
               </div>
               <div className="space-y-2 text-sm text-slate-400">
-                <PathStep index="01" text="信息录入 -> 知识加工 -> 博客工厂，观察内容生产链路。" />
+                <PathStep index="01" text="信息录入 -> 知识加工 -> 可信工厂，观察内容生产链路。" />
                 <PathStep index="02" text="当前记录 -> 历史查询 -> AI 问数，观察记录到问答的链路。" />
                 <PathStep index="03" text="用户管理 -> AI 编程 / AI 用量，观察权限治理边界。" />
               </div>

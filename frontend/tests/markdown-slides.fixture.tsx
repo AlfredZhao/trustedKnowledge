@@ -14,6 +14,7 @@ Object.assign(window, { officeTest: { officeMediaPath, prepareOfficeSource } });
 function Fixture() {
   const [markdown, setMarkdown] = useState("# 未保存草稿\n\n正文。");
   const [preview, setPreview] = useState(false);
+  const [previewSourceLine, setPreviewSourceLine] = useState<number | null>(null);
   const ref = useRef<HTMLTextAreaElement>(null);
   const viewport = useRef({ start: 0, end: 0, scroll: 0 });
   return <div style={{ padding: 24 }}>
@@ -28,8 +29,16 @@ function Fixture() {
       ref.current?.setSelectionRange(viewport.current.start, viewport.current.end);
       if (ref.current) ref.current.scrollTop = viewport.current.scroll;
     }} />
-    <button type="button" onClick={() => setPreview(!preview)}>普通预览</button>
-    {preview && <MarkdownPreview markdown={markdown} showSlides />}
+    <button type="button" onClick={() => { setPreviewSourceLine(null); setPreview(!preview); }}>普通预览</button>
+    <button type="button" onClick={() => {
+      const textarea = ref.current!;
+      setPreviewSourceLine(markdown.slice(0, textarea.selectionStart).split("\n").length - 1);
+      setPreview(true);
+    }}>光标预览</button>
+    {preview && <div style={{ display: "none" }}><MarkdownPreview markdown={markdown} sourceLine={previewSourceLine} /></div>}
+    <div data-testid="preview-scroll" style={{ maxHeight: 280, overflowY: "auto" }}>
+      {preview && <MarkdownPreview markdown={markdown} sourceLine={previewSourceLine} showSlides />}
+    </div>
   </div>;
 }
 createRoot(document.getElementById("root")!).render(<React.StrictMode><Fixture /></React.StrictMode>);

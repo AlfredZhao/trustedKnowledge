@@ -9,7 +9,7 @@ The format follows the common GitHub changelog convention inspired by
 
 ## 本次版本更新
 
-### [Unreleased]
+### [1.0.5] - 2026-12-01
 
 #### Added / 新增
 
@@ -30,10 +30,16 @@ The format follows the common GitHub changelog convention inspired by
 
 #### Changed / 变更
 
+- 可信工厂任务详情新增与其它 Markdown 编辑区一致的 `⌘ + \\` / `Ctrl + \\` 编辑预览切换；预览使用当前未保存草稿，返回编辑时恢复光标与滚动位置，保存仍由 `⌘ + Enter` 或保存按钮显式触发。
+
+- 将前端用户可见的“博客工厂”统一更名为“可信工厂”，同步调整导航、任务页面、操作提示、AI 图谱和相关说明；内部 `blogFactory` 标识、API 与数据库对象保持不变。
+
 - Added an environment-managed exact host allowlist for temporary internal-domain access to the Vite development server. The list remains empty by default, while production access continues to use the Nginx-built frontend.
 - 为 Vite 开发服务新增环境变量管理的精确域名白名单，用于临时内网域名访问；默认白名单仍为空，正式访问继续使用 Nginx 托管的构建前端。
 
 #### Fixed / 修复
+
+- 修复可信工厂桌面详情与移动端 Sheet 同时挂载、共享编辑器引用，导致任意光标位置切换 Markdown 预览都定位到同一处的问题；现在只挂载当前断点可见的详情实例，并会等待外层布局、图片和 Mermaid 渲染趋于稳定，同时在用户主动滚动后停止自动定位。
 
 ### [1.0.4] - 2026-11-21
 
