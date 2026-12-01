@@ -203,6 +203,7 @@ import { clearApiResponseCache } from "./api/localCache";
 import { Field, FilterClearButton, LoadingStack, MetricTile, SemanticSearchField, VectorRefreshButton, VectorStatusBadge } from "./components/AppShellPrimitives";
 import { MarkdownPreview } from "./components/MarkdownPreview";
 import { MarkdownSlidesButton } from "./components/MarkdownSlidesButton";
+import { detectCodeLanguage } from "./utils/codeHighlight";
 import {
   copyMarkdownAsEnhancedRichText,
   copyMarkdownAsPlainText,
@@ -8779,12 +8780,29 @@ const MarkdownImageTextarea = forwardRef<MarkdownImageTextareaHandle, {
     const start = textarea?.selectionStart ?? value.length;
     const end = textarea?.selectionEnd ?? value.length;
     const selected = value.slice(start, end);
-    const isWrappedSelection = selected.length > 0 && value.slice(Math.max(0, start - 4), start) === "```\n" && value.slice(end, end + 4) === "\n```";
-    const isFormatted = (selected.startsWith("```\n") && selected.endsWith("\n```")) || isWrappedSelection;
-    const content = selected.startsWith("```\n") && selected.endsWith("\n```") ? selected.slice(4, -4) : selected || "代码内容";
-    const markdown = isFormatted ? content : `\`\`\`\n${content}\n\`\`\``;
-    const offset = isFormatted ? 0 : 4;
-    replaceSelection(markdown, offset, offset + content.length, true, isWrappedSelection ? { start: start - 4, end: end + 4 } : undefined);
+    const selectedFence = selected.match(/^```[^\n`]*\n([\s\S]*?)\n```[ \t]*$/);
+    if (selectedFence) {
+      const content = selectedFence[1];
+      replaceSelection(content, 0, content.length, true);
+      return;
+    }
+
+    const openingFence = value.slice(0, start).match(/(?:^|\n)(```[^\n`]*\n)$/)?.[1];
+    const closingFence = value.slice(end).match(/^(\n```[ \t]*)(?=\n|$)/)?.[1];
+    if (selected && openingFence && closingFence) {
+      replaceSelection(selected, 0, selected.length, true, {
+        start: start - openingFence.length,
+        end: end + closingFence.length,
+      });
+      return;
+    }
+
+    const content = selected || "代码内容";
+    const language = selected ? detectCodeLanguage(selected) : "";
+    const opening = `\`\`\`${language}`;
+    const markdown = `${opening}\n${content}\n\`\`\``;
+    const offset = opening.length + 1;
+    replaceSelection(markdown, offset, offset + content.length, true);
   }
 
   function insertTable() {
@@ -8931,7 +8949,7 @@ const MarkdownImageTextarea = forwardRef<MarkdownImageTextareaHandle, {
             <button className="markdown-tool-button" disabled={disabled} title="插入链接" type="button" onClick={applyLink}>
               <Link size={15} /> <span>链接</span>
             </button>
-            <button className="markdown-tool-button" disabled={disabled} title="代码块" type="button" onClick={applyCodeBlock}>
+            <button className="markdown-tool-button" disabled={disabled} title="代码块（自动识别语言）" type="button" onClick={applyCodeBlock}>
               <Code2 size={15} /> <span>代码块</span>
             </button>
             <button className="markdown-tool-button" disabled={disabled} title="无序列表" type="button" onClick={() => applyLineFormat("- ", "列表项")}>

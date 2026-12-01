@@ -13,6 +13,9 @@ The format follows the common GitHub changelog convention inspired by
 
 #### Added / 新增
 
+- Added conservative language detection to the shared Markdown editor's code-block action. Selected SQL, Bash, Python, JavaScript/TypeScript, JSON, HTML/XML, CSS, YAML, and other confidently recognized snippets now receive a matching fenced-code language tag; uncertain or empty selections remain plain code blocks and the generated tag stays directly editable.
+- 共用 Markdown 编辑器的“代码块”操作新增保守语言识别：选中的 SQL、Bash、Python、JavaScript/TypeScript、JSON、HTML/XML、CSS、YAML 等高可信代码会自动附加对应围栏语言标识；不确定或空选区仍生成普通代码块，标识可直接手工修改。
+
 - Added `⌘ + Enter` Markdown save shortcuts on macOS and `Ctrl + Enter` on Windows/Linux for knowledge, blog factory, Todo, private notes, and Skill Markdown editors. Destructive knowledge merging remains an explicit button-only confirmation.
 - Markdown 编辑器新增快捷保存：macOS 使用 `⌘ + Enter`，Windows/Linux 使用 `Ctrl + Enter`，覆盖可信知识、博客工厂、待办、个人机密备注和 Skill Markdown 编辑；会移除原记录的知识合并仍须显式点击确认。
 
