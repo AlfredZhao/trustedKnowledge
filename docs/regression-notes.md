@@ -15,6 +15,22 @@ When fixing a bug with meaningful regression risk, add a short entry with:
 
 Keep entries concrete. Prefer file paths, function names, SQL placeholders, and test names over broad advice.
 
+## 信息录入直接送入博客工厂必须显式确认且保持幂等
+
+- **Symptom**：把知识状态改为“已发布”后博客工厂仍无记录；重复点击送入产生多条任务；已有博客工厂正文被再次送入静默覆盖；未保存的表单内容与任务快照不一致。
+- **Trigger**：从信息录入编辑已保存知识，跳过知识加工直接送入；对已经送入过的知识重复操作；表单存在未保存修改、状态为 `跳过`，或手机端确认后切换页面。
+- **Root cause**：`AI_QA_LIB.BLOG_STATUS` 只是状态字段，不会自动创建 `AI_BLOG_FACTORY` 行；复用普通知识加工保存入口而不区分直接送入会改变原有重复加工语义；只在前端防重复无法抵抗双击和并发请求。
+- **Safe pattern**：使用专用 `POST /api/blog-factory/from-knowledge`；前端仅对已保存且无未保存修改、非 `跳过` 的知识开放“送入博客工厂”，确认弹窗允许检查任务 Markdown。后端先锁定源知识，再按 `knowledge_id + user_id` 查找已有任务；存在则返回最近任务并重新同步源状态，不更新任务正文，不新增记录。普通 `POST /api/blog-factory` 继续服务知识加工，不套用直接送入的去重规则。
+- **Guardrail**：运行 `python -m pytest backend/tests/test_conversions.py backend/tests/test_blog_factory_bindings.py -q` 和 `cd frontend && npm run build`。手工验证桌面/手机、深浅主题下按钮禁用原因、确认/取消、默认 H1、编辑任务正文、成功跳转、已手工设为“已发布”但无任务的知识、重复送入打开已有任务，以及未点击确认时无数据库写入。
+
+## 可信知识本地导入不能绕过人工确认或覆盖已有草稿
+
+- **Symptom**：选择 Markdown/TXT 后直接写入数据库、已有标题/正文被静默覆盖，或 Markdown 中的本地图片看似导入但保存后无法显示。
+- **Trigger**：空白或已填写的可信知识表单导入 `.md`、`.markdown`、`.txt`，文件含 Front Matter、首个 H1、GB18030/UTF BOM、相对路径图片，或用户切换为待办录入。
+- **Root cause**：把文件选择事件直接连接保存接口；未区分替换与追加；将浏览器无法读取的 Markdown 相对路径误当成已上传媒体；复用服务端上传链路会无必要地发送原始文件。
+- **Safe pattern**：`frontend/src/utils/knowledgeImport.ts` 只在浏览器解析不超过 2 MB 的文本文件；导入结果只更新 `KnowledgeDraft`，最终仍由现有提交按钮保存。非空草稿必须显示替换/追加/取消弹窗；追加保留已有元数据，只补空字段。相对路径图片只保留语法并提示用户通过编辑器上传；待办模式不显示该可信知识导入入口。
+- **Guardrail**：运行 `cd frontend && npm run build`。手工验证桌面/手机、深浅主题下空表单直接填入、非空表单替换/追加/取消、Markdown 预览、Front Matter/H1/TXT 标题识别、相对图片提示、错误扩展名/空文件/超过 2 MB，以及导入后未点击“提交到知识库”时服务端无写入。
+
 ## 待办置顶必须在服务端分页前排序，并随状态退出自动清除
 
 - **Symptom**：置顶只在当前页生效，刷新或换设备后失效；取消置顶没有回到按创建时间排列的位置；已完成事项仍显示在置顶区。

@@ -110,6 +110,7 @@ import {
   startBlogFactoryReviewJob,
   startBlogFactoryEnhancementJob,
   sendBlogFactoryItemToProcessing,
+  sendKnowledgeToBlogFactory,
   updateBlogFactoryArticle,
   updateBlogFactoryAssistMetadata,
   updateBlogFactoryItem,
@@ -204,6 +205,7 @@ import { Field, FilterClearButton, LoadingStack, MetricTile, SemanticSearchField
 import { MarkdownPreview } from "./components/MarkdownPreview";
 import { MarkdownSlidesButton } from "./components/MarkdownSlidesButton";
 import { detectCodeLanguage } from "./utils/codeHighlight";
+import { parseKnowledgeImportFile, type KnowledgeImportPreview } from "./utils/knowledgeImport";
 import {
   copyMarkdownAsEnhancedRichText,
   copyMarkdownAsPlainText,
@@ -625,6 +627,20 @@ const statusStyles: Record<KnowledgeStatus, string> = {
   跳过: "border-amberline/30 bg-amberline/10 text-amberline",
 };
 
+function buildDirectBlogFactoryTask(draft: KnowledgeDraft) {
+  const answer = draft.answer.trim();
+  const firstContentLine = answer.split("\n").find((line) => line.trim())?.trim() ?? "";
+  return /^#\s+\S/.test(firstContentLine) ? answer : `# ${draft.question.trim()}\n\n${answer}`;
+}
+
+function knowledgeDraftMatchesItem(draft: KnowledgeDraft, item: KnowledgeItem) {
+  return draft.question.trim() === item.question.trim()
+    && draft.answer.trim() === item.answer.trim()
+    && draft.source.trim() === (item.source ?? "").trim()
+    && draft.topic_tag.trim() === (item.topic_tag ?? "").trim()
+    && draft.blog_status === item.blog_status;
+}
+
 const blogFactoryStatusStyles: Record<BlogFactoryStatus, string> = {
   待处理: "border-slate-500/30 bg-slate-400/10 text-slate-200",
   已处理: "border-sky-300/30 bg-sky-300/10 text-sky-200",
@@ -725,6 +741,7 @@ function App() {
   const [isSaving, setIsSaving] = useState(false);
   const [isDeleting, setIsDeleting] = useState(false);
   const [isConvertingKnowledgeToTodo, setIsConvertingKnowledgeToTodo] = useState(false);
+  const [isSendingKnowledgeToBlogFactory, setIsSendingKnowledgeToBlogFactory] = useState(false);
   const [refreshToken, setRefreshToken] = useState(0);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [saveError, setSaveError] = useState<string | null>(null);
@@ -3152,6 +3169,21 @@ function App() {
 
   const hasSensitiveSignal = /密码|password|token|secret|密钥|账号/i.test(draft.answer);
   const isEditing = selectedId !== null;
+  const selectedKnowledgeItem = selectedId === null ? null : items.find((item) => item.id === selectedId) ?? null;
+  const hasUnsavedKnowledgeChanges = selectedKnowledgeItem ? !knowledgeDraftMatchesItem(draft, selectedKnowledgeItem) : true;
+  const canSendKnowledgeToBlogFactory = Boolean(
+    selectedKnowledgeItem
+    && !hasUnsavedKnowledgeChanges
+    && draft.blog_status !== "跳过"
+    && !isDetailLoading,
+  );
+  const sendKnowledgeToBlogFactoryHint = draft.blog_status === "跳过"
+    ? "跳过状态的知识不能送入博客工厂，请先修改并保存状态。"
+    : hasUnsavedKnowledgeChanges
+      ? "请先保存当前修改，再送入博客工厂。"
+      : isDetailLoading
+        ? "正在读取完整详情。"
+        : "送入博客工厂";
 
   // Event handlers and data mutations.
   async function handleSubmit(event: React.FormEvent<HTMLFormElement>) {
@@ -3246,13 +3278,62 @@ function App() {
     }
   }
 
+  async function handleSendSelectedKnowledgeToBlogFactory(taskContent: string) {
+    if (
+      selectedId === null
+      || !canSendKnowledgeToBlogFactory
+      || isSendingKnowledgeToBlogFactory
+      || isSaving
+      || isDeleting
+      || isConvertingKnowledgeToTodo
+    ) {
+      throw new Error(sendKnowledgeToBlogFactoryHint);
+    }
+
+    setIsSendingKnowledgeToBlogFactory(true);
+    setSaveError(null);
+    try {
+      const factoryItem = await sendKnowledgeToBlogFactory({ knowledgeId: selectedId, taskContent });
+      invalidateApiCache(["/api/knowledge", "/api/blog-factory"]);
+      setItems((current) => current.map((item) => (
+        item.id === selectedId ? { ...item, blog_status: "已发布" } : item
+      )));
+      setDraft((current) => ({ ...current, blog_status: "已发布" }));
+      setBlogFactoryPage(1);
+      setBlogFactoryQuery("");
+      setBlogFactorySemanticQuery("");
+      setBlogFactoryUsername("");
+      setBlogFactoryStatus("all");
+      setBlogFactoryTopic("");
+      setBlogFactoryKnowledgeId(String(selectedId));
+      setBlogFactoryVectorStatus("all");
+      setSelectedBlogFactoryItem(factoryItem);
+      setIsMobileBlogFactoryDetailOpen(true);
+      setBlogFactorySendBackNotice(
+        factoryItem.reused_existing
+          ? "该知识已存在博客工厂任务，已打开现有记录；任务内容未被重复覆盖。"
+          : "已从信息录入送入博客工厂。",
+      );
+      setBlogFactoryRefreshToken((current) => current + 1);
+      setIsMobileKnowledgeEditorOpen(false);
+      setActiveView("blogFactory");
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "送入博客工厂失败，请稍后重试。";
+      setSaveError(message);
+      throw new Error(message);
+    } finally {
+      setIsSendingKnowledgeToBlogFactory(false);
+    }
+  }
+
   function handleSelectAdjacentKnowledge(direction: "previous" | "next") {
     if (
       selectedId === null ||
       isDetailLoading ||
       isSaving ||
       isDeleting ||
-      isConvertingKnowledgeToTodo
+      isConvertingKnowledgeToTodo ||
+      isSendingKnowledgeToBlogFactory
     ) {
       return;
     }
@@ -3334,12 +3415,12 @@ function App() {
   }
 
   function handleConvertSelectedKnowledgeToTodo() {
-    if (selectedId === null || isConvertingKnowledgeToTodo || isSaving || isDeleting) return;
+    if (selectedId === null || isConvertingKnowledgeToTodo || isSendingKnowledgeToBlogFactory || isSaving || isDeleting) return;
     setConversionTarget("knowledgeToTodo");
   }
 
   async function confirmConvertSelectedKnowledgeToTodo() {
-    if (selectedId === null || isConvertingKnowledgeToTodo || isSaving || isDeleting) return;
+    if (selectedId === null || isConvertingKnowledgeToTodo || isSendingKnowledgeToBlogFactory || isSaving || isDeleting) return;
 
     setConversionTarget(null);
     setIsConvertingKnowledgeToTodo(true);
@@ -6443,6 +6524,7 @@ function App() {
                 isSaving={isSaving}
                 isDeleting={isDeleting}
                 isConvertingToTodo={isConvertingKnowledgeToTodo}
+                isSendingToBlogFactory={isSendingKnowledgeToBlogFactory}
                 isDetailLoading={isDetailLoading}
                 saveError={saveError}
                 trustScore={trustScore}
@@ -6451,6 +6533,8 @@ function App() {
                 todoStatus={newTodoStatus}
                 canSelectPrevious={canSelectPreviousKnowledge}
                 canSelectNext={canSelectNextKnowledge}
+                canSendToBlogFactory={canSendKnowledgeToBlogFactory}
+                sendToBlogFactoryHint={sendKnowledgeToBlogFactoryHint}
                 onDraftChange={setDraft}
                 onDelete={handleRequestDelete}
                 onConvertToTodo={handleConvertSelectedKnowledgeToTodo}
@@ -6458,6 +6542,7 @@ function App() {
                 onTodoStatusChange={setNewTodoStatus}
                 onNewEntry={handleNewEntry}
                 onSelectAdjacent={handleSelectAdjacentKnowledge}
+                onSendToBlogFactory={handleSendSelectedKnowledgeToBlogFactory}
                 onToggleMobileCollapsed={() => setIsMobileKnowledgeEntryCollapsed((collapsed) => !collapsed)}
                     onSubmit={handleSubmit}
                   />
@@ -6571,7 +6656,7 @@ function App() {
 
       <MobileEditorSheet
         icon={<Pencil size={17} />}
-        isBusy={isDetailLoading || isSaving || isDeleting || isConvertingKnowledgeToTodo}
+        isBusy={isDetailLoading || isSaving || isDeleting || isConvertingKnowledgeToTodo || isSendingKnowledgeToBlogFactory}
         isOpen={activeView === "workbench" && isMobileKnowledgeEditorOpen && selectedId !== null}
         label="Knowledge Detail"
         title="编辑可信知识"
@@ -6584,6 +6669,7 @@ function App() {
           isSaving={isSaving}
           isDeleting={isDeleting}
           isConvertingToTodo={isConvertingKnowledgeToTodo}
+          isSendingToBlogFactory={isSendingKnowledgeToBlogFactory}
           isDetailLoading={isDetailLoading}
           saveError={saveError}
           trustScore={trustScore}
@@ -6592,6 +6678,8 @@ function App() {
           todoStatus={newTodoStatus}
           canSelectPrevious={canSelectPreviousKnowledge}
           canSelectNext={canSelectNextKnowledge}
+          canSendToBlogFactory={canSendKnowledgeToBlogFactory}
+          sendToBlogFactoryHint={sendKnowledgeToBlogFactoryHint}
           onDraftChange={setDraft}
           onDelete={handleRequestDelete}
           onConvertToTodo={handleConvertSelectedKnowledgeToTodo}
@@ -6599,6 +6687,7 @@ function App() {
           onTodoStatusChange={setNewTodoStatus}
           onNewEntry={handleNewEntry}
           onSelectAdjacent={handleSelectAdjacentKnowledge}
+          onSendToBlogFactory={handleSendSelectedKnowledgeToBlogFactory}
           onSubmit={handleSubmit}
         />
       </MobileEditorSheet>
@@ -9062,6 +9151,7 @@ function KnowledgeForm({
   isSaving,
   isDeleting,
   isConvertingToTodo,
+  isSendingToBlogFactory,
   isDetailLoading,
   saveError,
   trustScore,
@@ -9070,6 +9160,8 @@ function KnowledgeForm({
   todoStatus,
   canSelectPrevious,
   canSelectNext,
+  canSendToBlogFactory,
+  sendToBlogFactoryHint,
   onDraftChange,
   onDelete,
   onConvertToTodo,
@@ -9077,6 +9169,7 @@ function KnowledgeForm({
   onTodoStatusChange,
   onNewEntry,
   onSelectAdjacent,
+  onSendToBlogFactory,
   onToggleMobileCollapsed,
   onSubmit,
 }: {
@@ -9088,6 +9181,7 @@ function KnowledgeForm({
   isSaving: boolean;
   isDeleting: boolean;
   isConvertingToTodo: boolean;
+  isSendingToBlogFactory: boolean;
   isDetailLoading: boolean;
   saveError: string | null;
   trustScore: number;
@@ -9096,6 +9190,8 @@ function KnowledgeForm({
   todoStatus: TodoStatus;
   canSelectPrevious: boolean;
   canSelectNext: boolean;
+  canSendToBlogFactory: boolean;
+  sendToBlogFactoryHint: string;
   onDraftChange: (draft: KnowledgeDraft) => void;
   onDelete: () => void;
   onConvertToTodo: () => void;
@@ -9103,9 +9199,18 @@ function KnowledgeForm({
   onTodoStatusChange: (status: TodoStatus) => void;
   onNewEntry: () => void;
   onSelectAdjacent: (direction: "previous" | "next") => void;
+  onSendToBlogFactory: (taskContent: string) => Promise<void>;
   onToggleMobileCollapsed?: () => void;
   onSubmit: (event: React.FormEvent<HTMLFormElement>) => void;
 }) {
+  const knowledgeImportInputRef = useRef<HTMLInputElement>(null);
+  const [pendingKnowledgeImport, setPendingKnowledgeImport] = useState<KnowledgeImportPreview | null>(null);
+  const [isReadingKnowledgeImport, setIsReadingKnowledgeImport] = useState(false);
+  const [knowledgeImportError, setKnowledgeImportError] = useState<string | null>(null);
+  const [knowledgeImportNotice, setKnowledgeImportNotice] = useState<string | null>(null);
+  const [isSendToBlogFactoryDialogOpen, setIsSendToBlogFactoryDialogOpen] = useState(false);
+  const [sendToBlogFactoryDraft, setSendToBlogFactoryDraft] = useState("");
+  const [sendToBlogFactoryError, setSendToBlogFactoryError] = useState<string | null>(null);
   const {
     editorRef: answerEditorRef,
     previewSourceLine: answerPreviewSourceLine,
@@ -9113,7 +9218,10 @@ function KnowledgeForm({
     view: answerView,
   } = useMarkdownEditorPreview(draft.answer, selectedId);
   const markdownViewShortcutLabel = getMarkdownViewToggleShortcutLabel();
-  const canSubmit = draft.question.trim().length > 0 && draft.answer.trim().length > 0 && !isSaving;
+  const canSubmit = draft.question.trim().length > 0
+    && draft.answer.trim().length > 0
+    && !isSaving
+    && !isSendingToBlogFactory;
   const isEditing = mode === "edit";
   const formTitle = isEditing ? "编辑可信知识" : isTodoEntry ? "录入待办事项" : "录入可信知识";
   const titleFieldLabel = isTodoEntry ? "待办事项标题" : "问题 / 标题";
@@ -9124,6 +9232,87 @@ function KnowledgeForm({
   const contentPlaceholder = isTodoEntry
     ? "补充待办事项背景、验收标准或下一步动作。"
     : "写入可验证、可复用、上下文完整的答案...";
+
+  function applyKnowledgeImport(preview: KnowledgeImportPreview, mode: "replace" | "append") {
+    const appendAnswer = [draft.answer.trim(), preview.answer.trim()].filter(Boolean).join("\n\n");
+    onDraftChange({
+      ...draft,
+      question: mode === "replace" ? preview.question : draft.question.trim() || preview.question,
+      answer: mode === "replace" ? preview.answer : appendAnswer,
+      source: mode === "replace" ? preview.source : draft.source.trim() || preview.source,
+      topic_tag: mode === "replace" ? preview.topicTag : draft.topic_tag.trim() || preview.topicTag,
+    });
+    setAnswerDisplay("edit");
+    setPendingKnowledgeImport(null);
+    setKnowledgeImportError(null);
+    setKnowledgeImportNotice(
+      `${preview.fileName} 已${mode === "replace" ? "填入表单" : "追加到正文"}，请检查内容后再保存。${
+        preview.warnings.length ? ` 提示：${preview.warnings.join("；")}` : ""
+      }`,
+    );
+  }
+
+  async function handleKnowledgeImport(event: React.ChangeEvent<HTMLInputElement>) {
+    const file = event.target.files?.[0];
+    event.target.value = "";
+    if (!file) return;
+
+    setIsReadingKnowledgeImport(true);
+    setKnowledgeImportError(null);
+    setKnowledgeImportNotice(null);
+    try {
+      const preview = await parseKnowledgeImportFile(file);
+      const hasExistingContent = Boolean(
+        draft.question.trim() || draft.answer.trim() || draft.source.trim() || draft.topic_tag.trim(),
+      );
+      if (hasExistingContent) setPendingKnowledgeImport(preview);
+      else applyKnowledgeImport(preview, "replace");
+    } catch (error) {
+      setPendingKnowledgeImport(null);
+      setKnowledgeImportError(error instanceof Error ? error.message : "文件解析失败，请稍后重试。");
+    } finally {
+      setIsReadingKnowledgeImport(false);
+    }
+  }
+
+  function openSendToBlogFactoryDialog() {
+    if (!canSendToBlogFactory || isSendingToBlogFactory) return;
+    setSendToBlogFactoryDraft(buildDirectBlogFactoryTask(draft));
+    setSendToBlogFactoryError(null);
+    setIsSendToBlogFactoryDialogOpen(true);
+  }
+
+  async function confirmSendToBlogFactory() {
+    if (!sendToBlogFactoryDraft.trim() || isSendingToBlogFactory) return;
+    setSendToBlogFactoryError(null);
+    try {
+      await onSendToBlogFactory(sendToBlogFactoryDraft.trim());
+      setIsSendToBlogFactoryDialogOpen(false);
+    } catch (error) {
+      setSendToBlogFactoryError(error instanceof Error ? error.message : "送入博客工厂失败，请稍后重试。");
+    }
+  }
+
+  useEffect(() => {
+    setPendingKnowledgeImport(null);
+    setKnowledgeImportError(null);
+    setKnowledgeImportNotice(null);
+    setIsSendToBlogFactoryDialogOpen(false);
+    setSendToBlogFactoryError(null);
+  }, [selectedId, isTodoEntry]);
+
+  useEffect(() => {
+    if (!pendingKnowledgeImport && !isSendToBlogFactoryDialogOpen) return;
+    function handleImportDialogKeyDown(event: KeyboardEvent) {
+      if (event.key !== "Escape") return;
+      event.preventDefault();
+      if (isSendingToBlogFactory) return;
+      setPendingKnowledgeImport(null);
+      setIsSendToBlogFactoryDialogOpen(false);
+    }
+    window.addEventListener("keydown", handleImportDialogKeyDown);
+    return () => window.removeEventListener("keydown", handleImportDialogKeyDown);
+  }, [pendingKnowledgeImport, isSendToBlogFactoryDialogOpen, isSendingToBlogFactory]);
 
   useEffect(() => {
     if (!isEditing) return;
@@ -9169,7 +9358,7 @@ function KnowledgeForm({
             <>
               <button
                 className="flex h-10 flex-1 items-center justify-center gap-2 rounded-lg border border-white/10 bg-white/[0.035] px-3 text-sm font-medium text-slate-300 transition hover:border-mint-300/30 hover:text-mint-300 disabled:cursor-not-allowed disabled:text-slate-600 sm:flex-none"
-                disabled={!canSelectPrevious}
+                disabled={!canSelectPrevious || isSendingToBlogFactory}
                 title="上一条可信知识"
                 type="button"
                 onClick={() => onSelectAdjacent("previous")}
@@ -9179,7 +9368,7 @@ function KnowledgeForm({
               </button>
               <button
                 className="flex h-10 flex-1 items-center justify-center gap-2 rounded-lg border border-white/10 bg-white/[0.035] px-3 text-sm font-medium text-slate-300 transition hover:border-mint-300/30 hover:text-mint-300 disabled:cursor-not-allowed disabled:text-slate-600 sm:flex-none"
-                disabled={!canSelectNext}
+                disabled={!canSelectNext || isSendingToBlogFactory}
                 title="下一条可信知识"
                 type="button"
                 onClick={() => onSelectAdjacent("next")}
@@ -9222,6 +9411,49 @@ function KnowledgeForm({
               </span>
             </span>
           </label>
+        ) : null}
+
+        {!isTodoEntry ? (
+          <div className="rounded-lg border border-white/10 bg-white/[0.028] px-3 py-3">
+            <input
+              ref={knowledgeImportInputRef}
+              className="sr-only"
+              type="file"
+              accept=".md,.markdown,.txt,text/markdown,text/plain"
+              onChange={(event) => void handleKnowledgeImport(event)}
+            />
+            <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+              <div className="min-w-0">
+                <div className="flex items-center gap-2 text-sm font-medium text-slate-200">
+                  <FileText className="shrink-0 text-mint-300" size={17} />
+                  从本地文件填入
+                </div>
+                <p className="mt-1 text-xs leading-5 text-slate-500">
+                  支持 Markdown、TXT，文件仅在当前浏览器解析；填入后仍需人工确认并保存。
+                </p>
+              </div>
+              <button
+                className="flex h-10 shrink-0 items-center justify-center gap-2 rounded-lg border border-mint-300/25 bg-mint-300/10 px-4 text-sm font-medium text-mint-200 transition hover:bg-mint-300/15 disabled:cursor-not-allowed disabled:border-white/10 disabled:bg-white/[0.035] disabled:text-slate-500"
+                disabled={isReadingKnowledgeImport || isSaving || isDeleting || isConvertingToTodo || isSendingToBlogFactory}
+                type="button"
+                onClick={() => knowledgeImportInputRef.current?.click()}
+              >
+                {isReadingKnowledgeImport ? <Loader2 className="animate-spin" size={17} /> : <FilePlus2 size={17} />}
+                {isReadingKnowledgeImport ? "解析中" : "选择文件"}
+              </button>
+            </div>
+            {knowledgeImportNotice ? (
+              <div className="mt-3 rounded-lg border border-mint-300/20 bg-mint-300/8 px-3 py-2 text-xs leading-5 text-mint-200" role="status">
+                {knowledgeImportNotice}
+              </div>
+            ) : null}
+            {knowledgeImportError ? (
+              <div className="mt-3 flex items-start gap-2 rounded-lg border border-red-400/25 bg-red-400/10 px-3 py-2 text-xs leading-5 text-red-100" role="alert">
+                <TriangleAlert className="mt-0.5 shrink-0 text-red-300" size={15} />
+                <span>{knowledgeImportError}</span>
+              </div>
+            ) : null}
+          </div>
         ) : null}
 
         <Field label={titleFieldLabel} icon={<Sparkles size={16} />}>
@@ -9274,7 +9506,7 @@ function KnowledgeForm({
                 onChange={(answer) => onDraftChange({ ...draft, answer })}
                 placeholder={contentPlaceholder}
                 saveShortcut={{
-                  disabled: !canSubmit || isDeleting || isConvertingToTodo,
+                  disabled: !canSubmit || isDeleting || isConvertingToTodo || isSendingToBlogFactory,
                   label: isEditing ? "保存" : "提交",
                 }}
               />
@@ -9294,7 +9526,7 @@ function KnowledgeForm({
               onChange={(answer) => onDraftChange({ ...draft, answer })}
               placeholder={contentPlaceholder}
               saveShortcut={{
-                disabled: !canSubmit || isDeleting || isConvertingToTodo,
+                disabled: !canSubmit || isDeleting || isConvertingToTodo || isSendingToBlogFactory,
                 label: isEditing ? "保存" : "提交",
               }}
             />
@@ -9355,10 +9587,10 @@ function KnowledgeForm({
           </div>
         ) : null}
 
-        <div className={`grid gap-3 ${isEditing ? "sm:grid-cols-[1fr_auto_auto]" : "sm:grid-cols-[1fr_auto]"}`}>
+        <div className={`grid gap-3 ${isEditing ? "sm:grid-cols-2" : "sm:grid-cols-[1fr_auto]"}`}>
           <button
             aria-keyshortcuts={getMarkdownSaveAriaShortcut()}
-            disabled={!canSubmit || isDeleting || isConvertingToTodo}
+            disabled={!canSubmit || isDeleting || isConvertingToTodo || isSendingToBlogFactory}
             className="flex h-12 w-full items-center justify-center gap-2 rounded-lg border border-mint-300/30 bg-mint-300/14 font-medium text-mint-300 transition hover:bg-mint-300/20 disabled:cursor-not-allowed disabled:border-white/10 disabled:bg-white/[0.035] disabled:text-slate-500"
             title={`${isEditing ? "保存修改" : "提交"}（${getMarkdownSaveShortcutLabel()}）`}
             type="submit"
@@ -9381,8 +9613,21 @@ function KnowledgeForm({
 
           {isEditing ? (
             <button
+              className="flex h-12 items-center justify-center gap-2 rounded-lg border border-sky-300/25 bg-sky-300/10 px-4 font-medium text-sky-100 transition hover:bg-sky-300/15 disabled:cursor-not-allowed disabled:border-white/10 disabled:bg-white/[0.035] disabled:text-slate-500"
+              disabled={!canSendToBlogFactory || isDeleting || isSaving || isConvertingToTodo || isSendingToBlogFactory}
+              title={sendToBlogFactoryHint}
+              type="button"
+              onClick={openSendToBlogFactoryDialog}
+            >
+              {isSendingToBlogFactory ? <Loader2 className="animate-spin" size={18} /> : <Send size={18} />}
+              {isSendingToBlogFactory ? "送入中" : "送入博客工厂"}
+            </button>
+          ) : null}
+
+          {isEditing ? (
+            <button
               className="flex h-12 items-center justify-center gap-2 rounded-lg border border-amberline/25 bg-amberline/10 px-4 font-medium text-amber-100 transition hover:bg-amberline/15 disabled:cursor-not-allowed disabled:border-white/10 disabled:bg-white/[0.035] disabled:text-slate-500"
-              disabled={isDeleting || isSaving || isConvertingToTodo}
+              disabled={isDeleting || isSaving || isConvertingToTodo || isSendingToBlogFactory}
               type="button"
               onClick={onConvertToTodo}
             >
@@ -9394,7 +9639,7 @@ function KnowledgeForm({
           {isEditing ? (
             <button
               className="flex h-12 items-center justify-center gap-2 rounded-lg border border-red-300/25 bg-red-400/10 px-4 font-medium text-red-200 transition hover:bg-red-400/15 disabled:cursor-not-allowed disabled:border-white/10 disabled:bg-white/[0.035] disabled:text-slate-500"
-              disabled={isDeleting || isSaving || isConvertingToTodo}
+              disabled={isDeleting || isSaving || isConvertingToTodo || isSendingToBlogFactory}
               type="button"
               onClick={onDelete}
             >
@@ -9404,6 +9649,147 @@ function KnowledgeForm({
           ) : null}
         </div>
       </form>
+
+      {pendingKnowledgeImport ? (
+        <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/60 p-0 sm:items-center sm:p-4" role="presentation">
+          <div
+            className="max-h-[88dvh] w-full overflow-y-auto rounded-t-2xl border border-white/10 bg-ink-900 p-5 shadow-2xl sm:max-w-lg sm:rounded-xl"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="knowledge-import-title"
+          >
+            <div className="flex items-start justify-between gap-4">
+              <div>
+                <div className="flex items-center gap-2 text-sm text-mint-300">
+                  <FileText size={17} />
+                  本地文件已解析
+                </div>
+                <h3 id="knowledge-import-title" className="mt-2 text-lg font-semibold text-slate-50">如何处理现有内容？</h3>
+              </div>
+              <button
+                className="grid h-9 w-9 shrink-0 place-items-center rounded-lg border border-white/10 text-slate-400 transition hover:text-slate-100"
+                type="button"
+                aria-label="取消文件导入"
+                onClick={() => setPendingKnowledgeImport(null)}
+              >
+                <X size={17} />
+              </button>
+            </div>
+            <div className="mt-4 rounded-lg border border-white/10 bg-white/[0.035] px-3 py-3 text-sm text-slate-300">
+              <div className="truncate font-medium text-slate-100" title={pendingKnowledgeImport.fileName}>{pendingKnowledgeImport.fileName}</div>
+              <div className="mt-1 text-xs text-slate-500">识别标题：{pendingKnowledgeImport.question}</div>
+            </div>
+            {pendingKnowledgeImport.warnings.length ? (
+              <div className="mt-4 space-y-1 rounded-lg border border-amberline/25 bg-amberline/10 px-3 py-3 text-sm leading-6 text-amber-100">
+                {pendingKnowledgeImport.warnings.map((warning) => <div key={warning}>• {warning}</div>)}
+              </div>
+            ) : null}
+            <p className="mt-4 text-sm leading-6 text-slate-400">
+              “替换”会使用文件中的标题、正文、来源和标签覆盖当前表单；“追加”只追加正文，其他字段仅在当前为空时补充。两种操作都不会自动保存。
+            </p>
+            <div className="mt-5 grid gap-3 sm:grid-cols-3">
+              <button
+                className="h-11 rounded-lg border border-white/10 px-4 text-sm font-medium text-slate-300 transition hover:bg-white/[0.05]"
+                type="button"
+                onClick={() => setPendingKnowledgeImport(null)}
+              >
+                取消
+              </button>
+              <button
+                className="h-11 rounded-lg border border-white/10 bg-white/[0.035] px-4 text-sm font-medium text-slate-200 transition hover:bg-white/[0.07]"
+                type="button"
+                onClick={() => applyKnowledgeImport(pendingKnowledgeImport, "append")}
+              >
+                追加正文
+              </button>
+              <button
+                className="h-11 rounded-lg border border-mint-300/30 bg-mint-300/14 px-4 text-sm font-medium text-mint-200 transition hover:bg-mint-300/20"
+                type="button"
+                onClick={() => applyKnowledgeImport(pendingKnowledgeImport, "replace")}
+              >
+                替换表单
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : null}
+
+      {isSendToBlogFactoryDialogOpen ? (
+        <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/60 p-0 sm:items-center sm:p-4" role="presentation">
+          <div
+            className="max-h-[92dvh] w-full overflow-y-auto rounded-t-2xl border border-white/10 bg-ink-900 p-5 shadow-2xl sm:max-w-3xl sm:rounded-xl"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="send-to-blog-factory-title"
+          >
+            <div className="flex items-start justify-between gap-4">
+              <div>
+                <div className="flex items-center gap-2 text-sm text-sky-200">
+                  <Send size={17} />
+                  信息录入 → 博客工厂
+                </div>
+                <h3 id="send-to-blog-factory-title" className="mt-2 text-lg font-semibold text-slate-50">
+                  确认送入博客工厂？
+                </h3>
+              </div>
+              <button
+                className="grid h-9 w-9 shrink-0 place-items-center rounded-lg border border-white/10 text-slate-400 transition hover:text-slate-100 disabled:cursor-not-allowed disabled:opacity-50"
+                disabled={isSendingToBlogFactory}
+                type="button"
+                aria-label="取消送入博客工厂"
+                onClick={() => setIsSendToBlogFactoryDialogOpen(false)}
+              >
+                <X size={17} />
+              </button>
+            </div>
+
+            <p className="mt-4 text-sm leading-6 text-slate-400">
+              以下内容将作为博客工厂的任务正文。确认后源知识状态会同步为“已发布”，但不会直接发布到外部博客。
+            </p>
+
+            <div className="mt-4">
+              <div className="mb-2 flex items-center gap-2 text-sm text-slate-300">
+                <FileText size={16} className="text-slate-500" />
+                任务内容
+              </div>
+              <MarkdownImageTextarea
+                value={sendToBlogFactoryDraft}
+                className="control min-h-[360px] resize-y leading-7"
+                disabled={isSendingToBlogFactory}
+                onChange={setSendToBlogFactoryDraft}
+                placeholder="# 文章标题\n\n文章正文"
+              />
+            </div>
+
+            {sendToBlogFactoryError ? (
+              <div className="mt-4 flex items-start gap-2 rounded-lg border border-red-400/25 bg-red-400/10 px-3 py-3 text-sm text-red-100" role="alert">
+                <TriangleAlert className="mt-0.5 shrink-0 text-red-300" size={17} />
+                <span>{sendToBlogFactoryError}</span>
+              </div>
+            ) : null}
+
+            <div className="mt-5 grid gap-3 sm:grid-cols-[1fr_auto]">
+              <button
+                className="h-11 rounded-lg border border-white/10 px-4 text-sm font-medium text-slate-300 transition hover:bg-white/[0.05] disabled:cursor-not-allowed disabled:opacity-50"
+                disabled={isSendingToBlogFactory}
+                type="button"
+                onClick={() => setIsSendToBlogFactoryDialogOpen(false)}
+              >
+                取消
+              </button>
+              <button
+                className="flex h-11 items-center justify-center gap-2 rounded-lg border border-sky-300/30 bg-sky-300/14 px-5 text-sm font-medium text-sky-100 transition hover:bg-sky-300/20 disabled:cursor-not-allowed disabled:border-white/10 disabled:bg-white/[0.035] disabled:text-slate-500"
+                disabled={!sendToBlogFactoryDraft.trim() || isSendingToBlogFactory}
+                type="button"
+                onClick={() => void confirmSendToBlogFactory()}
+              >
+                {isSendingToBlogFactory ? <Loader2 className="animate-spin" size={17} /> : <Send size={17} />}
+                {isSendingToBlogFactory ? "正在送入" : "确认送入"}
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : null}
     </section>
   );
 }

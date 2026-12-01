@@ -357,7 +357,13 @@ async def get_blog_factory_item(item_id: int, auth_context: AuthContext | None =
     return _row_to_dict(row) if row else None
 
 
-async def create_blog_factory_item(payload: BlogFactoryCreate, auth_context: AuthContext) -> dict[str, Any] | None:
+async def create_blog_factory_item(
+    payload: BlogFactoryCreate,
+    auth_context: AuthContext,
+    *,
+    reuse_existing: bool = False,
+) -> dict[str, Any] | None:
+    reused_existing = False
     visibility_clauses: list[str] = []
     visibility_params: dict[str, Any] = {}
     append_user_visibility_clause(visibility_clauses, visibility_params, auth_context, "user_id")
@@ -373,6 +379,15 @@ async def create_blog_factory_item(payload: BlogFactoryCreate, auth_context: Aut
         from ai_qa_lib
         where id = :knowledge_id
         {visibility_sql}
+        for update
+    """
+    existing_sql = """
+        select id
+        from ai_blog_factory
+        where knowledge_id = :knowledge_id
+          and ((user_id = :user_id) or (user_id is null and :user_id is null))
+        order by copied_at desc, id desc
+        fetch first 1 row only
     """
     insert_sql = """
         insert into ai_blog_factory (
@@ -407,29 +422,43 @@ async def create_blog_factory_item(payload: BlogFactoryCreate, auth_context: Aut
         if source_row is None:
             return None
 
-        new_id = cursor.var(oracledb.NUMBER)
-        await cursor.execute(
-            insert_sql,
-            {
-                "knowledge_id": payload.knowledge_id,
-                "task_content": payload.task_content,
-                "question_snapshot": source_row[0],
-                "answer_snapshot": source_row[1],
-                "source_snapshot": source_row[2],
-                "topic_tag_snapshot": source_row[3],
-                "blog_status_snapshot": source_row[4],
-                "user_id": source_row[5],
-                "factory_status": "待处理",
-                "new_id": new_id,
-            },
-        )
-        await _mark_knowledge_as_published(cursor, payload.knowledge_id, source_row[5])
-        await connection.commit()
-        item_id = int(new_id.getvalue()[0])
+        existing_row = None
+        if reuse_existing:
+            await cursor.execute(
+                existing_sql,
+                {"knowledge_id": payload.knowledge_id, "user_id": source_row[5]},
+            )
+            existing_row = await cursor.fetchone()
+        if existing_row is not None:
+            reused_existing = True
+            await _mark_knowledge_as_published(cursor, payload.knowledge_id, source_row[5])
+            await connection.commit()
+            item_id = int(existing_row[0])
+        else:
+            new_id = cursor.var(oracledb.NUMBER)
+            await cursor.execute(
+                insert_sql,
+                {
+                    "knowledge_id": payload.knowledge_id,
+                    "task_content": payload.task_content,
+                    "question_snapshot": source_row[0],
+                    "answer_snapshot": source_row[1],
+                    "source_snapshot": source_row[2],
+                    "topic_tag_snapshot": source_row[3],
+                    "blog_status_snapshot": source_row[4],
+                    "user_id": source_row[5],
+                    "factory_status": "待处理",
+                    "new_id": new_id,
+                },
+            )
+            await _mark_knowledge_as_published(cursor, payload.knowledge_id, source_row[5])
+            await connection.commit()
+            item_id = int(new_id.getvalue()[0])
 
     created = await get_blog_factory_item(item_id, auth_context)
     if created is None:
         raise RuntimeError("Blog factory row was inserted but could not be reloaded")
+    created["reused_existing"] = reused_existing
     return created
 
 

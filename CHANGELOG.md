@@ -13,6 +13,12 @@ The format follows the common GitHub changelog convention inspired by
 
 #### Added / 新增
 
+- Added an explicit `送入博客工厂` action for saved trusted-knowledge entries. Users can review and edit the Markdown task content before confirmation, skip AI/Skill processing, and open the resulting Blog Factory task directly; repeated direct submissions reopen the existing task instead of creating duplicates.
+- 已保存的可信知识新增“送入博客工厂”操作：用户可在确认前检查和编辑 Markdown 任务正文，无需经过 AI/Skill 加工即可进入并打开博客工厂；重复送入会打开已有任务，不会生成重复记录。
+
+- Added local Markdown/TXT import to the trusted-knowledge entry form. Files are parsed in the browser, can populate title, answer, source, and valid Front Matter tags, and never save until the user reviews and submits the form; existing drafts offer explicit replace or append choices.
+- 可信知识录入表单新增本地 Markdown/TXT 导入：文件仅在浏览器内解析，可填入标题、正文、来源及符合规则的 Front Matter 标签；已有草稿会明确提供替换或追加选择，用户检查并提交前不会自动保存。
+
 - Added conservative language detection to the shared Markdown editor's code-block action. Selected SQL, Bash, Python, JavaScript/TypeScript, JSON, HTML/XML, CSS, YAML, and other confidently recognized snippets now receive a matching fenced-code language tag; uncertain or empty selections remain plain code blocks and the generated tag stays directly editable.
 - 共用 Markdown 编辑器的“代码块”操作新增保守语言识别：选中的 SQL、Bash、Python、JavaScript/TypeScript、JSON、HTML/XML、CSS、YAML 等高可信代码会自动附加对应围栏语言标识；不确定或空选区仍生成普通代码块，标识可直接手工修改。
 

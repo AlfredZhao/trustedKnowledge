@@ -53,6 +53,7 @@ class BlogFactoryItem(BaseModel):
     has_article: bool = False
     v_needs_update: int | None = None
     similarity: float | None = None
+    reused_existing: bool = False
 
     model_config = ConfigDict(from_attributes=True)
 

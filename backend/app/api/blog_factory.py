@@ -414,6 +414,22 @@ async def post_blog_factory_item(
     return BlogFactoryItem.model_validate(created)
 
 
+@router.post("/from-knowledge", response_model=BlogFactoryItem, status_code=status.HTTP_201_CREATED)
+async def post_blog_factory_item_from_knowledge(
+    payload: BlogFactoryCreate,
+    auth_context: AuthContext = Depends(require_current_user),
+) -> BlogFactoryItem:
+    try:
+        created = await create_blog_factory_item(payload, auth_context, reuse_existing=True)
+    except oracledb.Error as exc:
+        raise oracle_http_exception(exc, "Oracle rejected the direct blog factory entry") from exc
+
+    if created is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Knowledge item not found")
+
+    return BlogFactoryItem.model_validate(created)
+
+
 @router.get("/publish-configs", response_model=BlogPublishConfigListResponse)
 async def get_blog_publish_configs(
     auth_context: AuthContext = Depends(require_current_user),

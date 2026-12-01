@@ -97,6 +97,7 @@ export interface BlogFactoryItem {
   has_article: boolean;
   v_needs_update: number | null;
   similarity: number | null;
+  reused_existing?: boolean;
 }
 
 export interface BlogFactoryReviewSuggestion {

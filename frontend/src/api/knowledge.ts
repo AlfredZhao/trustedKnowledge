@@ -345,6 +345,23 @@ export async function createBlogFactoryItem({
   });
 }
 
+export async function sendKnowledgeToBlogFactory({
+  knowledgeId,
+  taskContent,
+}: {
+  knowledgeId: number;
+  taskContent: string;
+}): Promise<BlogFactoryItem> {
+  return request<BlogFactoryItem>("/api/blog-factory/from-knowledge", {
+    method: "POST",
+    invalidatePrefixes: ["/api/blog-factory", "/api/knowledge"],
+    body: JSON.stringify({
+      knowledge_id: knowledgeId,
+      task_content: taskContent,
+    }),
+  });
+}
+
 export async function fetchBlogFactoryItems({
   query,
   semanticQuery,
