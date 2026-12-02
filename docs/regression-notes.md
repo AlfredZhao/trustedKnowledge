@@ -63,6 +63,14 @@ Keep entries concrete. Prefer file paths, function names, SQL placeholders, and 
 - **Safe pattern**：同一页只放一个 H3；遇到下一 H3 时先分页。H3 入页前预留首个后续内容块的最小空间，默认阅读和 AIBS 都将“当前 H2 章节已开始 H3”状态保留跨自动续页，直到下一个 H2 才清空。
 - **Guardrail**：`frontend/tests/markdown-slides.spec.ts` 验证默认阅读中两个 H3 分页、标题与正文同页及首个 H3 跨页后的边界；`backend/tests/office_export_checks.py` 验证 AIBS 布局为每个 H3 创建独立正文页，并防止下一 H3 进入前一小节续页。
 
+## AIBS 图片不能为了留在当前页而缩成不可读缩略图
+
+- **Symptom**：横向界面截图被居中压缩成页面中部的小图，四周留白过大，截图文字和节点无法辨认；短介绍与图片没有形成常见的左文右图版式。
+- **Trigger**：正文或三级标题后先出现短段落/列表，再出现横向 Markdown 图片；或者当前页在排完文字后只剩约 120pt～180pt 高度。
+- **Root cause**：`Planner.graphic()` 优先把图片塞进当前页剩余空间，并允许普通图片缩到约 120pt 高；布局器逐块提交文字，遇到图片时已无法把前面的短文字重新组织成双栏。
+- **Safe pattern**：`Planner.build()` 在提交连续短段落前向后识别紧邻的横向图片，满足最多 5 段、合计不超过 9 行时由 `text_graphic()` 一次生成左文右图版式；图片使用 contain 语义保持比例和完整画面。其它普通图片只能适度缩小，低于可读高度时必须通过 `room()` 换到续页；公式保留独立的小尺寸策略。H3 的空间预留必须识别同一文字图片组，避免标题与双栏内容分离。
+- **Guardrail**：`backend/tests/office_export_checks.py` 验证短文字与横向截图位于同页不同列、图片比例不变且宽度达到正文区 45%，并验证长文字后的截图会换页且高度不低于 180pt。运行 `python -m pytest backend/tests/test_office_export.py -q`；依赖完整时再运行 `python -m unittest discover -s scripts/office-export -p 'test_*.py' -v`。
+
 ## Markdown 行内删除线与下划线：跨渲染/导出格式一致
 
 - **Symptom**：编辑器插入删除线或下划线后，预览、幻灯片、复制、增强 HTML 或 Office 导出中的任一链路显示原始标记或丢失格式。

@@ -21,7 +21,7 @@
 - Preserve the existing UI style, component structure, and Tailwind patterns.
 - Keep edits scoped to the requested behavior; avoid unrelated refactors.
 - After frontend changes, run `cd frontend && npm run build` when feasible.
-- For important feature changes, bug fixes, or project-rule updates, update `CHANGELOG.md` in the current in-progress section under `## 本次版本更新`, using `Added`, `Changed`, or `Fixed` entries. Do not add entries to already released version sections.
+- For important feature changes, bug fixes, or project-rule updates, update `CHANGELOG.md` under `## 本次版本更新`. **Before every changelog edit, first inspect the file header for an existing `[Unreleased]` section. If `[Unreleased]` exists, add the entry only to its matching `Added`, `Changed`, or `Fixed` subsection. Never add a new entry to an already released version. If `[Unreleased]` is absent, create it above the latest released version before adding the entry.**
 - For bug fixes with meaningful regression risk, add or update an entry in `docs/regression-notes.md` with the symptom, trigger, root cause, safe pattern, and guardrail test.
 - For frontend layout, navigation, display count, pagination, or pure presentation behavior changes, update `docs/frontend-overview.md` in the same change.
 - For every UI-affecting change (including navigation, filters, pagination, theme, loading states, dialogs, and reusable controls), preserve the existing interaction pattern across related modules and verify desktop/mobile plus applicable light/dark, normal/loading/empty/dialog states. Core navigation and actions must remain reachable without clipping or overflow.

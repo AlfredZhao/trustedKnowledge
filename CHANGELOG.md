@@ -9,6 +9,18 @@ The format follows the common GitHub changelog convention inspired by
 
 ## 本次版本更新
 
+### [Unreleased]
+
+#### Added / 新增
+
+#### Changed / 变更
+
+- 强化变更日志维护规则：每次写入 `CHANGELOG.md` 前必须先检查文件头部是否已有 `[Unreleased]`；如存在，只能更新该区域对应的 `Added`、`Changed` 或 `Fixed`，不得将新条目写入已发布版本。
+
+#### Fixed / 修复
+
+- 修复 AIBS 幻灯片将正文后的界面截图压缩到不可读小尺寸的问题：短文字或列表紧邻横向图片时自动采用左文右图双栏排版；无法组成双栏时，图片在剩余空间不足时自动换页并保持可读尺寸、原始比例和完整画面。
+
 ### [1.0.5] - 2026-12-01
 
 #### Added / 新增

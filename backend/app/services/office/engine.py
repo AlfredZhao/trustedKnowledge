@@ -237,22 +237,105 @@ class Planner:
                     self.y += line_height; self.room(line_height); x = left
         self.y += line_height + 8
 
+    def text_graphic_group(self, start: int):
+        """Return a short text run followed by a landscape graphic for two-column layout."""
+        blocks = self.source['blocks']
+        if start > 0 and blocks[start - 1]['type'] == 'paragraph':
+            return None
+        paragraphs = []
+        index = start
+        while index < len(blocks) and blocks[index]['type'] == 'paragraph' and len(paragraphs) < 5:
+            block = blocks[index]
+            if block.get('quote') or any('asset' in run for run in block.get('runs', [])):
+                return None
+            paragraphs.append(block)
+            index += 1
+        if not paragraphs or index >= len(blocks) or blocks[index]['type'] != 'graphic':
+            return None
+        graphic = blocks[index]
+        asset = self.assets[graphic['asset']]
+        if asset['kind'] == 'formula' or asset['width'] / asset['height'] < 1.15:
+            return None
+        size = self.profile['pptx']['body_pt']
+        left_width = self.box[2] * .38
+        line_count = 0
+        for block in paragraphs:
+            indent = min(block.get('listLevel', 0), 5) * 18 if block.get('list') else 0
+            text = block.get('prefix', '') + text_of(block['runs'])
+            line_count += len(self.metrics.lines(text, left_width - indent - 14, size))
+        if line_count > 9:
+            return None
+        return paragraphs, graphic
+
+    def text_graphic(self, paragraphs, graphic):
+        """Lay out concise editable text beside a readable, uncropped landscape image."""
+        asset = self.assets[graphic['asset']]
+        ratio = asset['width'] / asset['height']
+        size = self.profile['pptx']['body_pt']
+        line_height = size * 1.4
+        gap = 28
+        left_width = self.box[2] * .38
+        right_width = self.box[2] - left_width - gap
+        text_parts = []
+        text_height = 0
+        for block in paragraphs:
+            indent = min(block.get('listLevel', 0), 5) * 18 if block.get('list') else 0
+            runs = ([{'text': block['prefix']}] + block['runs']) if block.get('prefix') else block['runs']
+            lines = self.metrics.lines(text_of(runs), left_width - indent - 14, size)
+            height = max(1, len(lines)) * line_height + 8
+            text_parts.append((block, runs, indent, height))
+            text_height += height + 8
+        text_height = max(1, text_height - 8)
+
+        def dimensions(available):
+            height = min(available, right_width / ratio)
+            return height * ratio, height
+
+        if self.page is None:
+            self.new_page()
+        available = self.box[1] + self.box[3] - self.y
+        image_width, image_height = dimensions(available)
+        minimum_width = self.box[2] * .45
+        if max(text_height, image_height) > available or image_width < minimum_width:
+            self.new_page()
+            available = self.box[3]
+            image_width, image_height = dimensions(available)
+        # If a very wide screenshot cannot reach the preferred width even on a fresh
+        # page, the full-width graphic path is more readable than a narrow column.
+        if image_width < minimum_width:
+            return False
+
+        pair_height = max(text_height, image_height)
+        text_y = self.y + max(0, (pair_height - text_height) / 2)
+        for block, runs, indent, height in text_parts:
+            self.add({'kind': 'text', 'block': block['id'], 'x': self.box[0] + indent, 'y': text_y,
+                      'w': left_width - indent, 'h': height, 'size': size, 'runs': runs})
+            text_y += height + 8
+        self.add({'kind': 'image', 'block': graphic['id'], 'asset': asset['id'],
+                  'x': self.box[0] + left_width + gap + (right_width - image_width) / 2,
+                  'y': self.y + max(0, (pair_height - image_height) / 2),
+                  'w': image_width, 'h': image_height})
+        self.y += pair_height + 18
+        return True
+
     def graphic(self, block, following=None):
         asset = self.assets[block["asset"]]
         ratio = asset["width"] / asset["height"]
+        # Formula images are kept at readable natural size rather than blown up and
+        # may still reserve room for a short explanatory paragraph.
         reserve = 0
-        if following and following['type'] == 'paragraph' and not any('asset' in run for run in following['runs']):
+        if asset['kind'] == 'formula' and following and following['type'] == 'paragraph' and not any('asset' in run for run in following['runs']):
             size = self.profile['pptx']['body_pt']
             count = len(self.metrics.lines(following.get('prefix', '') + text_of(following['runs']), self.box[2] - 14, size))
             if count <= 3: reserve = count * size * 1.4 + 16
-        # Formula images are kept at readable natural size rather than blown up.
         maximum_h = min(self.box[3] - 26 - reserve, 80 if asset["kind"] == "formula" else self.box[3] - 26)
         width, height = min(self.box[2], maximum_h * ratio), min(maximum_h, self.box[2] / ratio)
-        # Let a moderate image resize keep its introduction on the same slide.
-        # Never crop, distort, or squeeze a graphic into an unreadably small gap.
+        # A regular screenshot may shrink moderately, but it must move to a fresh
+        # slide rather than collapse into the small remainder beneath body text.
         if self.page is not None:
             remaining = self.box[1] + self.box[3] - self.y - 26 - reserve
-            if min(height * .75, 120) <= remaining < height:
+            minimum_height = min(height, max(180, height * .72)) if asset['kind'] != 'formula' else height * .75
+            if minimum_height <= remaining < height:
                 height = remaining; width = height * ratio
         self.room(height + 26 + reserve)
         self.add({"kind": "image", "block": block["id"], "asset": asset["id"], "x": self.box[0] + (self.box[2] - width) / 2,
@@ -296,6 +379,18 @@ class Planner:
     def subsection_reserve(self, index: int) -> float:
         """Keep an H3 with the start of its own content instead of orphaning it."""
         size = self.profile['pptx']['body_pt']
+        group = self.text_graphic_group(index + 1)
+        if group:
+            paragraphs, graphic = group
+            left_width = self.box[2] * .38
+            text_height = 0
+            for block in paragraphs:
+                indent = min(block.get('listLevel', 0), 5) * 18 if block.get('list') else 0
+                text = block.get('prefix', '') + text_of(block['runs'])
+                text_height += len(self.metrics.lines(text, left_width - indent - 14, size)) * size * 1.4 + 16
+            asset = self.assets[graphic['asset']]
+            image_height = (self.box[2] - left_width - 28) * asset['height'] / asset['width']
+            return min(self.box[3], max(text_height, image_height) + 18)
         for candidate in self.source['blocks'][index + 1:]:
             kind = candidate['type']
             if kind == 'break' or (kind == 'heading' and candidate['level'] <= 3):
@@ -313,7 +408,10 @@ class Planner:
         return 0
 
     def build(self):
+        consumed = set()
         for index, block in enumerate(self.source["blocks"]):
+            if block['id'] in consumed:
+                continue
             kind = block["type"]
             if index == 0 and kind == "heading" and block["level"] == 1:
                 title = text_of(block["runs"])
@@ -349,6 +447,13 @@ class Planner:
                 self.section_has_subsection = True
                 self.paragraph(block, [{**run, "bold": True} for run in block['runs']], size)
             elif kind in ("paragraph", "heading"):
+                group = self.text_graphic_group(index) if kind == 'paragraph' else None
+                if group:
+                    paragraphs, graphic = group
+                    if self.text_graphic(paragraphs, graphic):
+                        consumed.update(item['id'] for item in paragraphs)
+                        consumed.add(graphic['id'])
+                        continue
                 if block.get('list') and (index == 0 or not self.source['blocks'][index - 1].get('list')):
                     # Keep a short contiguous list together instead of orphaning its last item.
                     height = 0
