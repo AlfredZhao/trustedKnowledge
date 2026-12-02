@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
-import { ChevronLeft, ChevronRight, Download, List, Loader2, Maximize, Minimize, Presentation, Settings2, X } from "lucide-react";
+import { ChevronLeft, ChevronRight, Download, List, Loader2, Maximize, Minimize, Presentation, RefreshCw, Settings2, X } from "lucide-react";
 import { downloadOffice, getOfficeLimits, previewOffice } from "../api/office";
 import { assertOfficeAssets } from "../utils/officeAssetLimits";
 import { prepareOfficeSource } from "../utils/officeSource";
@@ -11,8 +11,9 @@ import { useSlidePresentation } from "./useSlidePresentation";
 
 const emptyMetadata: OfficeMetadata = { subtitle: "", version: "", footer: "" };
 
-export default function MarkdownOfficeWorkspace({ snapshot, onClose, onReading, standalone = false }: {
+export default function MarkdownOfficeWorkspace({ snapshot, onClose, onReading, onRefresh, notice = "", standalone = false }: {
   snapshot: SlideSnapshot; onClose: () => void; onReading?: () => void; standalone?: boolean;
+  onRefresh?: (sourceLine: number) => void; notice?: string;
 }) {
   const root = useRef<HTMLDivElement>(null);
   const sourceCache = useRef<OfficeSource | null>(null);
@@ -20,6 +21,7 @@ export default function MarkdownOfficeWorkspace({ snapshot, onClose, onReading, 
   const valid = useRef(true);
   const owner = useRef(sessionIdentity());
   const closeRef = useRef(onClose); closeRef.current = onClose;
+  const metadataRef = useRef(emptyMetadata);
   const [source, setSource] = useState<OfficeSource | null>(null);
   const [preview, setPreview] = useState<OfficePreview | null>(null);
   const [metadata, setMetadata] = useState<OfficeMetadata>(emptyMetadata);
@@ -32,6 +34,7 @@ export default function MarkdownOfficeWorkspace({ snapshot, onClose, onReading, 
   const [index, setIndex] = useState(0);
   const [fullscreen, setFullscreen] = useState(false);
   const [light, setLight] = useState(document.documentElement.dataset.theme === "light");
+  metadataRef.current = metadata;
   const page = preview?.pages[index];
   const presentation = useSlidePresentation(root, busy || !!error || !!panel);
 
@@ -92,8 +95,6 @@ export default function MarkdownOfficeWorkspace({ snapshot, onClose, onReading, 
     const expired = watchSlideSession(() => { valid.current = false; controller.current?.abort(); sourceCache.current = null; closeRef.current(); });
     const full = () => setFullscreen(document.fullscreenElement === root.current);
     document.addEventListener("fullscreenchange", full);
-    if (snapshot.markdown.trim()) build(emptyMetadata);
-    else setMessage("暂无可导出的内容。");
     return () => {
       valid.current = false; controller.current?.abort(); sourceCache.current = null;
       expired(); document.removeEventListener("fullscreenchange", full);
@@ -103,9 +104,17 @@ export default function MarkdownOfficeWorkspace({ snapshot, onClose, onReading, 
         document.documentElement.style.colorScheme = colorScheme;
       }
     };
-    // This workspace owns a fixed click-time snapshot, not live editor state.
+  }, [standalone]);
+
+  useEffect(() => { if (notice) setMessage(notice); }, [notice]);
+
+  useEffect(() => {
+    sourceCache.current = null;
+    if (snapshot.markdown.trim()) build(metadataRef.current);
+    else { controller.current?.abort(); setPreview(null); setSource(null); setMessage("暂无可导出的内容。"); }
+    // Refresh revisions intentionally rebuild even when the Markdown text is unchanged.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [snapshot.markdown, standalone]);
+  }, [snapshot.markdown, snapshot.revision]);
 
   const closePanel = () => { setPanel(null); root.current?.focus({ preventScroll: true }); };
   const leave = () => { controller.current?.abort(); if (document.fullscreenElement === root.current) void document.exitFullscreen().catch(() => undefined); onClose(); };
@@ -113,6 +122,17 @@ export default function MarkdownOfficeWorkspace({ snapshot, onClose, onReading, 
     if (!preview || busy) return index;
     const target = Math.max(0, Math.min(preview.pages.length - 1, Math.trunc(value)));
     setIndex(target); closePanel(); return target;
+  };
+  const refreshSourceLine = () => {
+    if (!page || !source) return snapshot.sourceLine;
+    const blockIds = new Set(page.elements.map(element => element.block).filter((value): value is string => Boolean(value)));
+    const line = source.blocks.filter(block => blockIds.has(block.id)).reduce((value, block) => Math.min(value, block.sourceStart), Number.POSITIVE_INFINITY);
+    return Number.isFinite(line) ? line : snapshot.sourceLine;
+  };
+  const refreshContent = () => {
+    if (!onRefresh) return;
+    setMessage("正在读取最新内容…");
+    onRefresh(refreshSourceLine());
   };
   const full = async () => {
     try {
@@ -142,12 +162,13 @@ export default function MarkdownOfficeWorkspace({ snapshot, onClose, onReading, 
     signal.throwIfAborted(); if (valid.current) setMessage(`${format.toUpperCase()} 已生成并请求下载，请在 Office 中检查后交付。`);
   }, `正在生成 ${format.toUpperCase()}…`);
 
-  return <div ref={root} className={`slide-screen office-screen${presentation.active ? " slide-presenting" : ""}`} role="dialog" aria-modal="true" aria-label="Markdown 模板与 Office 导出" tabIndex={-1} onPointerMove={presentation.reveal} onPointerDown={presentation.reveal} onFocusCapture={presentation.reveal} onKeyDownCapture={presentation.reveal} onKeyDown={keyDown} onClick={event => event.stopPropagation()}>
+  return <div ref={root} className={`slide-screen office-screen${presentation.active ? " slide-presenting" : ""}`} role="dialog" aria-modal="true" aria-label="Markdown 模板与 Office 导出" tabIndex={-1} onPointerMove={presentation.pointerMove} onPointerLeave={presentation.pointerLeave} onPointerDown={presentation.pointerDown} onKeyDown={keyDown} onClick={event => event.stopPropagation()}>
     <header className="slide-header">
       <div className="slide-heading"><strong title={snapshot.title}>{snapshot.title}</strong><span>只读快照 · 不修改正文</span></div>
       <div className="slide-actions">
         {onReading ? <select className="slide-control" aria-label="演示模板" value="aibs" onChange={() => { controller.current?.abort(); if (document.fullscreenElement === root.current) void document.exitFullscreen().catch(() => undefined); onReading(); }}><option value="reading">默认阅读模式</option><option value="aibs">AIBS 模板 · 16:9</option></select> : <span className="slide-control">AIBS 内置模板</span>}
         <button className="slide-control" type="button" disabled={busy} onClick={() => { setDraft(metadata); setPanel("settings"); }}><Settings2 size={15} />导出设置</button>
+        {onRefresh && <button className="slide-control" type="button" disabled={busy} onClick={refreshContent}><RefreshCw size={15} />刷新内容</button>}
         <button className="slide-control" type="button" aria-label={light ? "切换深色主题" : "切换浅色主题"} onClick={() => { document.documentElement.dataset.theme = light ? "dark" : "light"; document.documentElement.style.colorScheme = light ? "dark" : "light"; setLight(!light); }}>{light ? "深色" : "浅色"}</button>
         <button className="slide-control" type="button" onClick={() => void full()}>{fullscreen ? <Minimize size={15} /> : <Maximize size={15} />}{fullscreen ? "退出全屏" : "全屏"}</button>
         <button className="slide-control" type="button" disabled={busy || !page || !!error} onClick={() => void presentation.enter()}><Presentation size={15} />幻灯片全屏</button>
@@ -175,7 +196,8 @@ export default function MarkdownOfficeWorkspace({ snapshot, onClose, onReading, 
       </div>
     </footer>
     <SlidePresentationControls presentation={presentation} index={index} count={preview?.pages.length || 0} busy={busy}
-      message={error} onNavigate={changePage} onDirectory={() => setPanel("directory")} onDetail={() => setPanel("detail")} />
+      message={error || message} onNavigate={changePage} onDirectory={() => setPanel("directory")} onDetail={() => setPanel("detail")}
+      onRefresh={onRefresh ? refreshContent : undefined} />
     {panel && <div className="slide-panel-backdrop" onClick={event => { if (event.target === event.currentTarget) closePanel(); }}><section className="slide-panel office-panel" data-office-panel role="dialog" aria-modal="true" aria-label={panel === "settings" ? "Office 导出设置" : panel === "directory" ? "模板目录" : "本页详细内容"}>
       <header><strong>{panel === "settings" ? "模板与封面信息" : panel === "directory" ? "模板目录" : "本页详细内容"}</strong><button className="slide-control" type="button" autoFocus onClick={closePanel}>返回放映</button></header>
       {panel === "settings" ? <form className="office-settings" onSubmit={event => { event.preventDefault(); setMetadata(draft); closePanel(); build(draft); }}>

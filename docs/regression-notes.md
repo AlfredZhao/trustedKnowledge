@@ -15,6 +15,30 @@ When fixing a bug with meaningful regression risk, add a short entry with:
 
 Keep entries concrete. Prefer file paths, function names, SQL placeholders, and test names over broad advice.
 
+## AIBS 短代码块与横向图片应支持安全双栏排版
+
+- **Symptom**：Markdown 中很短的围栏代码块后紧跟横向图片时，即使幻灯片左右空间足够，代码仍占据全宽，图片经常被排到下一页。
+- **Trigger**：AIBS 幻灯片内容包含非 Mermaid 的 `code` 块，下一块是横向普通图片；同类的短普通段落加图片已经可以使用左文右图布局。
+- **Root cause**：双栏候选识别只接受连续 `paragraph`，没有接受独立的 `code`；代码先按全宽消耗纵向空间，后续图片再因剩余高度低于最小可读高度而换页。这不是显式的“代码后图片必须分页”规则，而是双栏分组遗漏了代码类型。
+- **Safe pattern**：只允许单个、非 Mermaid 且按左栏宽度计算后行数较少的代码块与紧随其后的横向图片组成双栏。代码允许在左栏内有限换行，必须继续使用 `code_pt`、等宽代码标记和可编辑文本，其文本框及底纹宽度不得超过左侧分区；换行后仍过长的代码必须回退到原有全宽排版，不得裁切或过度缩小。图片继续保持原始比例和最小可读宽度。
+- **Guardrail**：验证短 SQL 代码和需要有限换行的单行代码均与横向图片位于同一页，代码在左、图片在右，代码元素保留 `code=True` 与 `code_pt` 且宽度小于半页；验证换行后超过安全行数的长代码不进入双栏并保持全宽。运行 `python -m pytest backend/tests/test_office_export.py -q`。
+
+## Markdown 快捷键不能依赖编辑框焦点或响应式隐藏副本
+
+- **Symptom**：`⌘/Ctrl + Enter`、`⌘/Ctrl + \\` 或 `⌘/Ctrl + Shift + Enter` 有时无响应，必须先点击 Markdown 编辑框或幻灯片按钮；桌面与移动端区域同时挂载时还可能执行错误区域或重复执行。可信工厂还可能在快捷保存后重新打开幻灯片仍看到旧正文，而点击“保存任务内容”正常。
+- **Trigger**：焦点位于筛选框、列表、导航按钮或页面空白处；Markdown 当前显示为预览；页面含多个 Markdown 入口、弹窗或 CSS 隐藏的响应式副本；使用非美式键盘布局输入反斜杠。
+- **Root cause**：保存原先只绑定 textarea 的 React `onKeyDown`；编辑/预览切换由各业务组件分别监听；幻灯片使用独立注册表且只记录按钮焦点/悬停。三套机制对焦点、事件冒泡和可见区域的判断不一致，`event.code === "Backslash"` 也对键盘布局过于严格。可信工厂外层与编辑器还重复注册保存动作，外层 effect 只依赖“是否可保存”等布尔值，正文变化后仍持有进入编辑时的 `onSaveItem` 闭包，因此快捷键可能提交旧草稿。
+- **Safe pattern**：所有公共 Markdown 快捷键通过 `markdownSlidesShortcut.ts` 的页面级捕获监听统一调度。业务区域注册 root、动作和实时禁用条件；调度器排除 `inert`、`hidden` 和不可见节点，优先当前模态框，再按事件目标、最近交互节点及唯一可见区域选择且只执行一次。反斜杠同时识别 `event.key` 和 `event.code`；输入法组合、重复键、错误平台修饰键和禁用状态不得触发。需要覆盖编辑与预览的业务级保存入口只能注册一次，并通过每次渲染更新的 ref 读取最新 disabled 状态和保存函数，不能让 effect 闭包冻结业务草稿。
+- **Guardrail**：`frontend/tests/markdown-slides.spec.ts` 将焦点放在页面筛选框后验证保存会提交刚修改的最新正文、编辑/预览切换和幻灯片仍立即响应；可信工厂手工验证修改任务正文后依次按 `⌘/Ctrl + Enter`、`⌘/Ctrl + Shift + Enter`，幻灯片必须显示新正文；`frontend/tests/personal-secret-editor.spec.ts` 验证原有 macOS 私密备注保存快捷键。运行 `cd frontend && npm run build`，并检查桌面/手机、普通页面/弹窗、编辑/预览和多个可见区域。
+
+## 幻灯片手工刷新必须读取当前编辑器，同时保留独立快照边界
+
+- **Symptom**：幻灯片打开后无法看到编辑器的后续修改，只能关闭重开；另一标签页已经保存数据库正文，但刷新仍显示打开时的旧内容；或者增加同步后，旧放映窗口在未点击刷新时被其它文稿覆盖，刷新后又跳回无关页码。
+- **Trigger**：桌面新标签页或手机页内放映保持打开时修改未保存 Markdown；在另一浏览器标签页保存同一记录；同一编辑器连续打开多个放映窗口；在默认阅读或 AIBS 模板中从中间页刷新；重新加载放映标签页。
+- **Root cause**：`openSlideWindow()` 原先只保存点击时快照，子窗口首次接收后不再请求；若直接把快照改成持续推送，又会破坏独立放映和用户可控更新语义。页码在重新分页后不稳定，不能作为刷新定位依据。AIBS 初版刷新还没有消费父窗口的刷新通知，并且只以 Markdown 字符串变化作为重排条件，相同文本刷新或仅刷新版本变化时会永久保留“正在读取”状态。
+- **Safe pattern**：初次打开和普通重载继续读取该窗口自己的已确认快照；“刷新内容”通过公共可选加载器读取业务模块的最新来源，并将结果更新为该窗口的新基准。可信工厂在当前标签页有明确未保存编辑时返回本地草稿，否则必须调用 `getBlogFactoryItem(id)` 获取数据库最新 `task_content`，不能把组件旧 props 当作服务器最新值。请求携带当前页源码行与递增刷新版本；默认阅读按锚点重新分页，AIBS 必须消费刷新通知、清空 `sourceCache` 并重新排版，同时保留当前导出设置。刷新保持手工触发，不自动监听每次输入；会话失效时不得跨会话回退。
+- **Guardrail**：`frontend/tests/markdown-slides.spec.ts` 覆盖 `Ctrl/Command + Shift + Enter`、本标签页未保存正文、数据源加载器返回另一标签页已保存正文、多个放映窗口隔离、刷新后重载、AIBS 刷新重排及完成反馈、会话失效和布局可达性；运行 `cd frontend && npm run build` 和 `npm run test:slides`。
+
 ## 信息录入直接送入博客工厂必须显式确认且保持幂等
 
 - **Symptom**：把知识状态改为“已发布”后博客工厂仍无记录；重复点击送入产生多条任务；已有博客工厂正文被再次送入静默覆盖；未保存的表单内容与任务快照不一致。
@@ -92,8 +116,8 @@ Keep entries concrete. Prefer file paths, function names, SQL placeholders, and 
 - **Symptom**：需防止原生 Esc 退出全屏后继续关闭整个预览、退出后迟到的全屏请求重新占屏、控制栏显隐导致阅读分页反复变化，以及手机隐藏控件后无法退出。
 - **Trigger**：阅读/AIBS 进入“幻灯片全屏”、浏览器拒绝或不支持全屏、已有工作区全屏、快速退出未完成请求、原生退出全屏、触摸唤出和键盘导航。
 - **Root cause**：将纯放映状态等同于 Fullscreen API 状态；未区分全屏所有权与异步请求生命周期；将自动隐藏控件放入画布的正常布局。
-- **Safe pattern**：`useSlidePresentation` 独立管理纯放映及全屏所有权，监听 `fullscreenchange`，抑制同次退出的 Esc，失效请求成功后释放全屏；保留预先存在的工作区全屏。悬浮栏绝对定位，键盘聚焦时不隐藏，鼠标/触摸/Tab 可恢复；加载或弹层状态仍可退出。阅读按现有锚点重新分页，AIBS 只缩放、不重建或请求导出。
-- **Guardrail**：`cd frontend && npm run test:slides -- --grep 'pure presentation'` 覆盖桌面/移动横竖屏、深浅主题、阅读位置、固定页数/16:9、自动隐藏无重排、目录/详情、键盘/触摸、拒绝/不支持/原生全屏、全屏所有权及迟到请求；测试通过请求拦截运行，不启动服务。
+- **Safe pattern**：`useSlidePresentation` 独立管理纯放映及全屏所有权，监听 `fullscreenchange`，抑制同次退出的 Esc，失效请求成功后释放全屏；保留预先存在的工作区全屏。悬浮栏绝对定位；桌面鼠标只允许底部中央热区和控件自身悬停显示，翻页键、页面点击及其它位置的鼠标移动不得唤出，离开热区后隐藏。`Tab` 聚焦必须继续显示以保证键盘可访问性，触摸设备保留轻触切换；加载或弹层状态仍可退出。阅读按现有锚点重新分页，AIBS 只缩放、不重建或请求导出。
+- **Guardrail**：`cd frontend && npm run test:slides -- --grep 'pure presentation'` 覆盖桌面/移动横竖屏、深浅主题、阅读位置、固定页数/16:9、翻页不显示控件、底部热区显示、离开热区隐藏、显隐无重排、目录/详情、键盘 `Tab`、触摸、拒绝/不支持/原生全屏、全屏所有权及迟到请求；测试通过请求拦截运行，不启动服务。
 
 ## AIBS 网页预览：不渲染 WMF 降级占位框
 

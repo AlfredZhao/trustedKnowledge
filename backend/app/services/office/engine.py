@@ -238,52 +238,68 @@ class Planner:
         self.y += line_height + 8
 
     def text_graphic_group(self, start: int):
-        """Return a short text run followed by a landscape graphic for two-column layout."""
+        """Return short prose or code followed by a landscape graphic for two-column layout."""
         blocks = self.source['blocks']
-        if start > 0 and blocks[start - 1]['type'] == 'paragraph':
+        if start >= len(blocks):
             return None
-        paragraphs = []
+        kind = blocks[start]['type']
+        if kind not in ('paragraph', 'code'):
+            return None
+        if kind == 'paragraph' and start > 0 and blocks[start - 1]['type'] == 'paragraph':
+            return None
+        text_blocks = []
         index = start
-        while index < len(blocks) and blocks[index]['type'] == 'paragraph' and len(paragraphs) < 5:
+        if kind == 'code':
             block = blocks[index]
-            if block.get('quote') or any('asset' in run for run in block.get('runs', [])):
+            if block.get('language') == 'mermaid':
                 return None
-            paragraphs.append(block)
+            text_blocks.append(block)
             index += 1
-        if not paragraphs or index >= len(blocks) or blocks[index]['type'] != 'graphic':
+        else:
+            while index < len(blocks) and blocks[index]['type'] == 'paragraph' and len(text_blocks) < 5:
+                block = blocks[index]
+                if block.get('quote') or any('asset' in run for run in block.get('runs', [])):
+                    return None
+                text_blocks.append(block)
+                index += 1
+        if not text_blocks or index >= len(blocks) or blocks[index]['type'] != 'graphic':
             return None
         graphic = blocks[index]
         asset = self.assets[graphic['asset']]
         if asset['kind'] == 'formula' or asset['width'] / asset['height'] < 1.15:
             return None
-        size = self.profile['pptx']['body_pt']
         left_width = self.box[2] * .38
         line_count = 0
-        for block in paragraphs:
+        for block in text_blocks:
+            size = self.profile['pptx']['code_pt'] if block['type'] == 'code' else self.profile['pptx']['body_pt']
             indent = min(block.get('listLevel', 0), 5) * 18 if block.get('list') else 0
-            text = block.get('prefix', '') + text_of(block['runs'])
+            text = block.get('text', '') if block['type'] == 'code' else block.get('prefix', '') + text_of(block['runs'])
             line_count += len(self.metrics.lines(text, left_width - indent - 14, size))
-        if line_count > 9:
+        if line_count > (7 if kind == 'code' else 9):
             return None
-        return paragraphs, graphic
+        return text_blocks, graphic
 
-    def text_graphic(self, paragraphs, graphic):
-        """Lay out concise editable text beside a readable, uncropped landscape image."""
+    def text_graphic(self, text_blocks, graphic):
+        """Lay out concise editable prose/code beside a readable, uncropped landscape image."""
         asset = self.assets[graphic['asset']]
         ratio = asset['width'] / asset['height']
-        size = self.profile['pptx']['body_pt']
-        line_height = size * 1.4
         gap = 28
         left_width = self.box[2] * .38
         right_width = self.box[2] - left_width - gap
         text_parts = []
         text_height = 0
-        for block in paragraphs:
+        for block in text_blocks:
+            code = block['type'] == 'code'
+            size = self.profile['pptx']['code_pt'] if code else self.profile['pptx']['body_pt']
+            line_height = size * 1.4
             indent = min(block.get('listLevel', 0), 5) * 18 if block.get('list') else 0
-            runs = ([{'text': block['prefix']}] + block['runs']) if block.get('prefix') else block['runs']
+            if code:
+                runs = [{'text': block.get('text', '')}]
+            else:
+                runs = ([{'text': block['prefix']}] + block['runs']) if block.get('prefix') else block['runs']
             lines = self.metrics.lines(text_of(runs), left_width - indent - 14, size)
             height = max(1, len(lines)) * line_height + 8
-            text_parts.append((block, runs, indent, height))
+            text_parts.append((block, runs, indent, height, size, code))
             text_height += height + 8
         text_height = max(1, text_height - 8)
 
@@ -307,9 +323,12 @@ class Planner:
 
         pair_height = max(text_height, image_height)
         text_y = self.y + max(0, (pair_height - text_height) / 2)
-        for block, runs, indent, height in text_parts:
-            self.add({'kind': 'text', 'block': block['id'], 'x': self.box[0] + indent, 'y': text_y,
-                      'w': left_width - indent, 'h': height, 'size': size, 'runs': runs})
+        for block, runs, indent, height, size, code in text_parts:
+            element = {'kind': 'text', 'block': block['id'], 'x': self.box[0] + indent, 'y': text_y,
+                       'w': left_width - indent, 'h': height, 'size': size, 'runs': runs}
+            if code:
+                element['code'] = True
+            self.add(element)
             text_y += height + 8
         self.add({'kind': 'image', 'block': graphic['id'], 'asset': asset['id'],
                   'x': self.box[0] + left_width + gap + (right_width - image_width) / 2,
@@ -381,12 +400,13 @@ class Planner:
         size = self.profile['pptx']['body_pt']
         group = self.text_graphic_group(index + 1)
         if group:
-            paragraphs, graphic = group
+            text_blocks, graphic = group
             left_width = self.box[2] * .38
             text_height = 0
-            for block in paragraphs:
+            for block in text_blocks:
+                size = self.profile['pptx']['code_pt'] if block['type'] == 'code' else self.profile['pptx']['body_pt']
                 indent = min(block.get('listLevel', 0), 5) * 18 if block.get('list') else 0
-                text = block.get('prefix', '') + text_of(block['runs'])
+                text = block.get('text', '') if block['type'] == 'code' else block.get('prefix', '') + text_of(block['runs'])
                 text_height += len(self.metrics.lines(text, left_width - indent - 14, size)) * size * 1.4 + 16
             asset = self.assets[graphic['asset']]
             image_height = (self.box[2] - left_width - 28) * asset['height'] / asset['width']
@@ -472,6 +492,13 @@ class Planner:
                     if self.page is None: self.new_page()
                     self.page.setdefault('notes', []).append({'block': block['id'], 'text': block['text']})
                 else:
+                    group = self.text_graphic_group(index)
+                    if group:
+                        text_blocks, graphic = group
+                        if self.text_graphic(text_blocks, graphic):
+                            consumed.update(item['id'] for item in text_blocks)
+                            consumed.add(graphic['id'])
+                            continue
                     self.paragraph(block, [{"text": block["text"]}], self.profile["pptx"]["code_pt"], code=True)
             elif kind == "graphic":
                 next_index = index + 1

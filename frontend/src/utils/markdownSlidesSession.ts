@@ -4,7 +4,15 @@ export interface SlideSnapshot {
   markdown: string;
   sourceLine: number;
   title: string;
+  revision?: number;
 }
+
+export interface SlideSnapshotReceiver {
+  dispose: () => void;
+  refresh: (sourceLine: number) => boolean;
+}
+
+export type SlideSnapshotLoader = (sourceLine: number) => Promise<SlideSnapshot>;
 
 export const SLIDES_QUERY_KEY = "markdown_slides";
 const MESSAGE_TYPE = "trusted-knowledge:markdown-slides";
@@ -53,46 +61,71 @@ export function preferInlineSlides() {
 }
 
 /** Keep drafts only in memory. The URL contains a random, window-bound ID, never content. */
-export function openSlideWindow(snapshot: SlideSnapshot): boolean {
+export function openSlideWindow(snapshot: SlideSnapshot, loadLatest?: SlideSnapshotLoader): { update: (snapshot: SlideSnapshot) => void } | null {
   const id = Array.from(crypto.getRandomValues(new Uint32Array(4)), (value) => value.toString(16).padStart(8, "0")).join("");
   const url = new URL(window.location.href);
   url.search = "";
   url.hash = "";
   url.searchParams.set(SLIDES_QUERY_KEY, id);
   let child: Window | null;
-  try { child = window.open(url.href, "_blank"); } catch { return false; }
-  if (!child) return false;
+  try { child = window.open(url.href, "_blank"); } catch { return null; }
+  if (!child) return null;
+  let initial: SlideSnapshot | null = snapshot;
   let current: SlideSnapshot | null = snapshot;
   const originalIdentity = sessionIdentity();
   const receive = (event: MessageEvent) => {
     if (event.origin !== window.location.origin || event.source !== child
-      || event.data?.type !== MESSAGE_TYPE || event.data.id !== id || event.data.action !== "request") return;
-    if (sessionIdentity() !== originalIdentity) current = null;
-    child.postMessage({ type: MESSAGE_TYPE, id, action: current ? "snapshot" : "expired", snapshot: current }, window.location.origin);
+      || event.data?.type !== MESSAGE_TYPE || event.data.id !== id
+      || !["request", "refresh"].includes(event.data.action)) return;
+    if (sessionIdentity() !== originalIdentity) { initial = null; current = null; }
+    // Keep refresh on the established request path. Some browsers/extensions are
+    // more reliable when repeated cross-window messages retain the same action.
+    const refresh = event.data.action === "refresh" || event.data.refresh === true;
+    const selected = refresh ? current : initial;
+    const sourceLine = Number.isFinite(event.data.sourceLine) ? Number(event.data.sourceLine) : selected?.sourceLine;
+    if (refresh && loadLatest && sourceLine !== undefined) {
+      void loadLatest(sourceLine).then(next => {
+        if (!current || sessionIdentity() !== originalIdentity || child.closed) return;
+        current = next; initial = next;
+        child.postMessage({ type: MESSAGE_TYPE, id, action: "snapshot", snapshot: next }, window.location.origin);
+      }).catch(cause => {
+        if (child.closed) return;
+        const message = cause instanceof Error ? cause.message : "读取最新内容失败，请稍后重试。";
+        child.postMessage({ type: MESSAGE_TYPE, id, action: "refresh-error", message }, window.location.origin);
+      });
+      return;
+    }
+    const next = selected && sourceLine !== undefined ? { ...selected, sourceLine } : selected;
+    if (refresh) initial = next;
+    child.postMessage({ type: MESSAGE_TYPE, id, action: next ? "snapshot" : "expired", snapshot: next }, window.location.origin);
   };
   const stopWatching = watchSlideSession(() => {
+    initial = null;
     current = null;
     try { child.postMessage({ type: MESSAGE_TYPE, id, action: "expired" }, window.location.origin); } catch { /* Tab already closed. */ }
   });
   const timer = window.setInterval(() => {
     if (!child.closed) return;
+    initial = null;
     current = null;
     window.removeEventListener("message", receive);
     stopWatching();
     clearInterval(timer);
   }, 1000);
   window.addEventListener("message", receive);
-  return true;
+  return { update: (next) => { if (current) current = next; } };
 }
 
 export function receiveSlideSnapshot(
   id: string,
   onSnapshot: (snapshot: SlideSnapshot) => void,
   onError: (message: string) => void,
-) {
+  onRefreshError?: (message: string) => void,
+): SlideSnapshotReceiver {
   const opener = window.opener as Window | null;
   let received = false;
   let expired = false;
+  let refreshTimeout: number | undefined;
   const error = () => {
     expired = true;
     onError("放映快照已失效。请回到编辑器重新打开幻灯片。");
@@ -100,27 +133,52 @@ export function receiveSlideSnapshot(
   const receive = (event: MessageEvent) => {
     if (expired || event.origin !== window.location.origin || event.source !== opener
       || event.data?.type !== MESSAGE_TYPE || event.data.id !== id) return;
-    if (event.data.action === "expired") { received = true; error(); return; }
+    if (event.data.action === "expired") { window.clearTimeout(refreshTimeout); received = true; error(); return; }
+    if (event.data.action === "refresh-error") {
+      window.clearTimeout(refreshTimeout);
+      onRefreshError?.(typeof event.data.message === "string" ? event.data.message : "读取最新内容失败，请稍后重试。");
+      return;
+    }
     const snapshot = event.data.snapshot as Partial<SlideSnapshot> | undefined;
     if (event.data.action !== "snapshot" || typeof snapshot?.markdown !== "string"
       || typeof snapshot.title !== "string" || !Number.isFinite(snapshot.sourceLine)) return;
     received = true;
+    window.clearTimeout(refreshTimeout);
     onSnapshot(snapshot as SlideSnapshot);
   };
   window.addEventListener("message", receive);
-  const request = () => {
-    if (received || expired) return;
-    if (!opener || opener.closed) { received = true; error(); return; }
-    try { opener.postMessage({ type: MESSAGE_TYPE, id, action: "request" }, window.location.origin); } catch { error(); }
+  const request = (sourceLine?: number, refresh = false) => {
+    if ((!refresh && received) || expired) return false;
+    if (!opener || opener.closed) {
+      if (refresh) onRefreshError?.("编辑器标签页已关闭，无法读取最新内容。");
+      else { received = true; error(); }
+      return false;
+    }
+    try {
+      opener.postMessage({ type: MESSAGE_TYPE, id, action: "request", refresh, sourceLine }, window.location.origin);
+      if (refresh) {
+        window.clearTimeout(refreshTimeout);
+        refreshTimeout = window.setTimeout(() => onRefreshError?.("未收到编辑器响应，请确认原标签页仍然打开。"), 5000);
+      }
+      return true;
+    } catch {
+      if (refresh) onRefreshError?.("无法连接编辑器，请确认原标签页仍然打开。");
+      else error();
+      return false;
+    }
   };
   request();
-  const retry = window.setInterval(request, 500);
+  const retry = window.setInterval(() => request(), 500);
   const timeout = window.setTimeout(() => { if (!received) error(); }, 10_000);
   const stopWatching = watchSlideSession(error);
-  return () => {
-    clearInterval(retry);
-    clearTimeout(timeout);
-    stopWatching();
-    window.removeEventListener("message", receive);
+  return {
+    refresh: (sourceLine) => request(sourceLine, true),
+    dispose: () => {
+      clearInterval(retry);
+      clearTimeout(timeout);
+      window.clearTimeout(refreshTimeout);
+      stopWatching();
+      window.removeEventListener("message", receive);
+    },
   };
 }

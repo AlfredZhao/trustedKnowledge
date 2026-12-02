@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type MouseEvent } from "react";
-import { ChevronLeft, ChevronRight, List, Maximize, Minimize, Moon, Presentation, Sun, X } from "lucide-react";
+import { ChevronLeft, ChevronRight, List, Maximize, Minimize, Moon, Presentation, RefreshCw, Sun, X } from "lucide-react";
 
 import { MarkdownPreview } from "./MarkdownPreview";
 import { copyText } from "../utils/appUtils";
@@ -14,22 +14,31 @@ interface SlidesProps {
   onClose: () => void;
   notice?: string;
   standalone?: boolean;
+  onRefresh?: (sourceLine: number) => void;
 }
 
 export default function MarkdownSlides(props: SlidesProps) {
   const [templateLine, setTemplateLine] = useState<number | null>(null);
   const [readerLine, setReaderLine] = useState(props.snapshot.sourceLine);
+  const refresh = props.onRefresh ? (line: number) => {
+    setReaderLine(line);
+    if (templateLine !== null) setTemplateLine(line);
+    props.onRefresh?.(line);
+  } : undefined;
   return templateLine !== null
-    ? <MarkdownOfficeWorkspace snapshot={{ ...props.snapshot, sourceLine: templateLine }} onClose={props.onClose} standalone={props.standalone} onReading={() => setTemplateLine(null)} />
-    : <MarkdownReadingSlides {...props} snapshot={{ ...props.snapshot, sourceLine: readerLine }} onTemplate={line => { setReaderLine(line); setTemplateLine(line); }} />;
+    ? <MarkdownOfficeWorkspace snapshot={{ ...props.snapshot, sourceLine: templateLine }} onClose={props.onClose} standalone={props.standalone}
+      notice={props.notice} onReading={() => setTemplateLine(null)} onRefresh={refresh} />
+    : <MarkdownReadingSlides {...props} snapshot={{ ...props.snapshot, sourceLine: readerLine }} onRefresh={refresh}
+      onTemplate={line => { setReaderLine(line); setTemplateLine(line); }} />;
 }
 
-function MarkdownReadingSlides({ snapshot, onClose, notice = "", standalone = false, onTemplate }: SlidesProps & { onTemplate: (line: number) => void }) {
+function MarkdownReadingSlides({ snapshot, onClose, notice = "", standalone = false, onTemplate, onRefresh }: SlidesProps & { onTemplate: (line: number) => void }) {
   const screenRef = useRef<HTMLDivElement>(null);
   const viewportRef = useRef<HTMLDivElement>(null);
   const sourceRef = useRef<HTMLDivElement>(null);
   const measureRef = useRef<HTMLDivElement>(null);
   const anchorRef = useRef<SlideAnchor | null>(null);
+  const markdownRef = useRef(snapshot.markdown);
   const refreshTimer = useRef<number | undefined>(undefined);
   const [dimensions, setDimensions] = useState({ width: 0, height: 0 });
   const [slides, setSlides] = useState<MarkdownSlide[]>([]);
@@ -52,6 +61,12 @@ function MarkdownReadingSlides({ snapshot, onClose, notice = "", standalone = fa
     refreshTimer.current = window.setTimeout(() => setRevision((value) => value + 1), 80);
   }, []);
   const rendered = useCallback(() => { setReady(true); refresh(); }, [refresh]);
+
+  useEffect(() => { if (notice) setMessage(notice); }, [notice]);
+  useEffect(() => {
+    if (markdownRef.current !== snapshot.markdown) setMessage("已读取最新内容。");
+    markdownRef.current = snapshot.markdown;
+  }, [snapshot.markdown]);
 
   useEffect(() => {
     screenRef.current?.focus({ preventScroll: true });
@@ -117,7 +132,7 @@ function MarkdownReadingSlides({ snapshot, onClose, notice = "", standalone = fa
         setBusy(false);
       });
     return () => { cancelled = true; };
-  }, [ready, dimensions, prepared.breaks, revision, snapshot.sourceLine]);
+  }, [ready, dimensions, prepared.breaks, prepared.markdown, revision, snapshot.sourceLine]);
 
   const goTo = (next: number) => {
     if (busy) return;
@@ -193,8 +208,8 @@ function MarkdownReadingSlides({ snapshot, onClose, notice = "", standalone = fa
 
   const sizeStyle = { width: dimensions.width, "--slide-height": `${dimensions.height}px` } as CSSProperties;
   return <div ref={screenRef} className={`slide-screen${presentation.active ? " slide-presenting" : ""}`} role="dialog" aria-modal="true" aria-label="Markdown 幻灯片" tabIndex={-1}
-    onPointerMove={presentation.reveal} onPointerDown={presentation.reveal} onFocusCapture={presentation.reveal}
-    onKeyDownCapture={presentation.reveal} onKeyDown={handleKeyDown} onClick={(event) => event.stopPropagation()}>
+    onPointerMove={presentation.pointerMove} onPointerLeave={presentation.pointerLeave} onPointerDown={presentation.pointerDown}
+    onKeyDown={handleKeyDown} onClick={(event) => event.stopPropagation()}>
     <header className="slide-header">
       <div className="slide-heading"><strong title={snapshot.title}>{snapshot.title}</strong><span>只读快照 · 不修改正文</span></div>
       <div className="slide-actions">
@@ -203,6 +218,10 @@ function MarkdownReadingSlides({ snapshot, onClose, notice = "", standalone = fa
           onTemplate(slide?.sourceStart ?? snapshot.sourceLine);
         }}><option value="reading">默认阅读模式</option><option value="aibs">AIBS 模板 · 16:9</option></select>
         <button className="slide-control" type="button" disabled={!slides.length || busy} aria-expanded={directory} onClick={() => { setDirectory(!directory); setDetail(false); }}><List size={16} />目录</button>
+        {onRefresh && <button className="slide-control" type="button" disabled={busy} onClick={() => {
+          setMessage("正在读取最新内容…");
+          onRefresh(slide?.sourceStart ?? snapshot.sourceLine);
+        }}><RefreshCw size={16} />刷新内容</button>}
         <button className="slide-control" type="button" onClick={() => void toggleFullscreen()}>{fullscreen ? <Minimize size={16} /> : <Maximize size={16} />}<span>{fullscreen ? "退出全屏" : "全屏"}</span></button>
         <button className="slide-control" type="button" disabled={busy || !slides.length || !!error} onClick={() => void presentation.enter()}><Presentation size={16} />幻灯片全屏</button>
         <button className="slide-control" type="button" aria-label={light ? "切换深色主题" : "切换浅色主题"} onClick={() => {
@@ -248,7 +267,8 @@ function MarkdownReadingSlides({ snapshot, onClose, notice = "", standalone = fa
 
     <SlidePresentationControls presentation={presentation} index={index} count={slides.length} busy={busy}
       message={error || message} onNavigate={next => { goTo(next); screenRef.current?.focus({ preventScroll: true }); }}
-      onDirectory={() => { setDirectory(true); setDetail(false); }} onDetail={() => { setDetail(true); setDirectory(false); }} />
+      onDirectory={() => { setDirectory(true); setDetail(false); }} onDetail={() => { setDetail(true); setDirectory(false); }}
+      onRefresh={onRefresh ? () => { setMessage("正在读取最新内容…"); onRefresh(slide?.sourceStart ?? snapshot.sourceLine); } : undefined} />
 
     {(directory || detail) && <div className="slide-panel-backdrop" onClick={(event) => { if (event.target === event.currentTarget) { setDirectory(false); setDetail(false); screenRef.current?.focus({ preventScroll: true }); } }}>
       <section className="slide-panel" data-slide-panel role="dialog" aria-modal="true" aria-label={directory ? "幻灯片目录" : "本页详细内容"}>

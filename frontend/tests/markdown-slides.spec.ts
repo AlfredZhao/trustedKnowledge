@@ -22,6 +22,22 @@ async function routeBuild(context: BrowserContext) {
       await new Promise((resolve) => setTimeout(resolve, 800));
       return route.fulfill({ contentType: "image/svg+xml", body: '<svg xmlns="http://www.w3.org/2000/svg" width="1800" height="1200"><rect width="1800" height="1200" fill="#3d998f"/><text x="60" y="140" font-size="80">Delayed image</text></svg>' });
     }
+    if (url.pathname === "/api/markdown/office/limits") return route.fulfill({ json: {
+      max_assets: 64, max_asset_bytes: 4_000_000, max_total_bytes: 48_000_000, max_total_pixels: 128_000_000,
+      max_body_bytes: 56_000_000, max_output_bytes: 64_000_000, max_job_seconds: 90, client_timeout_seconds: 180,
+    } });
+    if (url.pathname === "/api/markdown/office/preview") {
+      const payload = route.request().postDataJSON() as any;
+      const blocks = payload.source.blocks.filter((block: any) => block.runs?.length).slice(0, 8);
+      return route.fulfill({ json: {
+        pages: [{ layout: "content", title: blocks[0]?.runs?.[0]?.text || "正文", elements: blocks.map((block: any, index: number) => ({
+          kind: "text", name: `block-${index}`, block: block.id, x: 60, y: 30 + index * 64, w: 820, h: 56,
+          size: index ? 20 : 30, bold: block.type === "heading", runs: block.runs,
+        })) }], decorations: { cover: [], content: [] }, fonts: { latin: "Arial", east_asia: "Arial", code: "monospace" },
+        colors: { text: "312D2A", paper: "FCFBFA", accent: "C74634", table_header: "312D2A", table_alternate: "F4F1ED" },
+        copyright: "", footer: "", warnings: [],
+      } });
+    }
     const relative = url.pathname === "/" ? (url.searchParams.has("markdown_slides") ? "index.html" : "tests/markdown-slides.html") : decodeURIComponent(url.pathname.slice(1));
     const file = path.resolve(output, relative);
     if (!file.startsWith(`${output}${path.sep}`)) return route.abort();
@@ -241,6 +257,25 @@ test("strikethrough and underline render in previews and are retained by Office 
   expect(result.runs).toContainEqual(expect.objectContaining({ text: "下划线文字", underline: true }));
 });
 
+test("Ctrl or Command plus Shift and Enter opens the active Markdown slideshow", async ({ page, context }) => {
+  await loadContent(page, "# 快捷键放映\n\n当前编辑器内容。");
+  const popup = context.waitForEvent("page");
+  await page.getByLabel("页面筛选").focus();
+  await page.keyboard.press("Control+Shift+Enter");
+  const slides = await popup;
+  await expect(slides.locator("[data-slide-page]")).toContainText("当前编辑器内容");
+  await slides.close();
+});
+
+test("page-level Markdown save and view shortcuts do not require editor focus", async ({ page }) => {
+  await loadContent(page, "# 快捷保存最新正文\n\n不是初始内容。");
+  await page.getByLabel("页面筛选").focus();
+  await page.keyboard.press("Control+Enter");
+  await expect(page.getByTestId("shortcut-state")).toContainText("保存 1 · edit · # 快捷保存最新正文");
+  await page.keyboard.press("Control+Backslash");
+  await expect(page.getByTestId("shortcut-state")).toContainText("preview");
+});
+
 test("desktop opens isolated snapshot; edits and multiple decks cannot overwrite it; refresh and logout", async ({ page, context }) => {
   await loadContent(page, "# 原草稿\n\n未保存的第一篇内容。");
   const firstPromise = context.waitForEvent("page");
@@ -250,20 +285,54 @@ test("desktop opens isolated snapshot; edits and multiple decks cannot overwrite
   await expect(first.locator("[data-slide-page]")).toContainText("未保存的第一篇内容");
   expect(first.url()).toMatch(/markdown_slides=[a-f0-9]{32}$/);
   expect(first.url()).not.toContain("原草稿");
+  await loadContent(page, "# 原草稿已更新\n\n刷新后应显示的新内容。");
+  await first.getByRole("button", { name: "刷新内容", exact: true }).click();
+  await expect(first.locator("[data-slide-page]")).toContainText("刷新后应显示的新内容");
+  await expect(first.locator("[data-slide-page]")).not.toContainText("未保存的第一篇内容");
   await loadContent(page, "# 第二篇\n\n第二篇独立内容。");
   const secondPromise = context.waitForEvent("page");
   await page.getByRole("button", { name: "幻灯片", exact: true }).click();
   const second = await secondPromise;
   await expect(second.locator("[data-slide-page]")).toContainText("第二篇独立内容");
   await first.reload();
-  await expect(first.locator("[data-slide-page]")).toContainText("未保存的第一篇内容");
+  await expect(first.locator("[data-slide-page]")).toContainText("刷新后应显示的新内容");
+  await expect(first.locator("[data-slide-page]")).not.toContainText("第二篇独立内容");
   await checkLayout(first);
   const stored = await first.evaluate(() => JSON.stringify({ ...localStorage, ...sessionStorage }));
-  expect(stored).not.toContain("未保存的第一篇内容");
+  expect(stored).not.toContain("刷新后应显示的新内容");
   await page.evaluate(() => { localStorage.removeItem("trustedKnowledge.apiKey"); });
   await expect(first.getByRole("status")).toContainText("失效");
   await expect(second.getByRole("status")).toContainText("失效");
   await expect(first.locator("[data-slide-page]")).toHaveCount(0);
+});
+
+test("AIBS refresh rebuilds the preview and reports completion", async ({ page, context }) => {
+  await loadContent(page, "# AIBS 原内容\n\n刷新前正文。");
+  const popup = context.waitForEvent("page");
+  await page.getByRole("button", { name: "幻灯片", exact: true }).click();
+  const slides = await popup;
+  await slides.getByLabel("演示模板").selectOption("aibs");
+  await expect(slides.getByRole("status")).toContainText("固定 16:9");
+  await expect(slides.locator(".office-main")).toContainText("刷新前正文");
+
+  await loadContent(page, "# AIBS 新内容\n\n刷新后的正文。");
+  await slides.getByRole("button", { name: "刷新内容", exact: true }).click();
+  await expect(slides.getByRole("status")).toContainText("固定 16:9");
+  await expect(slides.locator(".office-main")).toContainText("刷新后的正文");
+  await expect(slides.locator(".office-main")).not.toContainText("刷新前正文");
+});
+
+test("refresh can read content saved by another tab through the source loader", async ({ page, context }) => {
+  await loadContent(page, "# 数据库旧内容\n\n打开时正文。");
+  const popup = context.waitForEvent("page");
+  await page.getByRole("button", { name: "幻灯片", exact: true }).click();
+  const slides = await popup;
+  await expect(slides.locator("[data-slide-page]")).toContainText("打开时正文");
+
+  await page.evaluate(() => { (window as any).latestSlideMarkdown = "# 数据库新内容\n\n另一个标签页保存后的正文。"; });
+  await slides.getByRole("button", { name: "刷新内容", exact: true }).click();
+  await expect(slides.locator("[data-slide-page]")).toContainText("另一个标签页保存后的正文");
+  await expect(slides.locator("[data-slide-page]")).not.toContainText("打开时正文");
 });
 
 for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 }, { width: 320, height: 568 }, { width: 844, height: 390 }]) {
@@ -421,6 +490,20 @@ for (const size of [{ width: 1440, height: 900 }, { width: 390, height: 844 }, {
       await expect(page.locator(".slide-presentation-controls")).toHaveAttribute("data-visible", "false", { timeout: 6000 });
       expect(await page.locator(".slide-viewport").boundingBox()).toEqual(dimensions);
       expect(await page.locator(".slide-presentation-count").textContent()).toBe(count);
+      await page.keyboard.press("ArrowLeft");
+      await expect(page.locator("[data-slide-page]")).toContainText("第二章");
+      await expect(page.locator(".slide-presentation-controls")).toHaveAttribute("data-visible", "false");
+      await page.keyboard.press("ArrowRight");
+      await expect(page.locator("[data-slide-page]")).toContainText("最后一章");
+      await expect(page.locator(".slide-presentation-controls")).toHaveAttribute("data-visible", "false");
+      const screen = await page.locator(".slide-screen").boundingBox();
+      if (!screen) throw new Error("slide screen has no bounds");
+      await page.mouse.move(screen.x + screen.width / 2, screen.y + screen.height / 2);
+      await expect(page.locator(".slide-presentation-controls")).toHaveAttribute("data-visible", "false");
+      await page.mouse.move(screen.x + screen.width / 2, screen.y + screen.height - 8);
+      await expect(page.locator(".slide-presentation-controls")).toHaveAttribute("data-visible", "true");
+      await page.mouse.move(1, 1);
+      await expect(page.locator(".slide-presentation-controls")).toHaveAttribute("data-visible", "false");
       await page.keyboard.press("Tab");
       await expect(page.locator(".slide-presentation-controls")).toHaveAttribute("data-visible", "true");
       await expect(page.getByRole("button", { name: "上一页", exact: true })).toBeFocused();
@@ -431,6 +514,8 @@ for (const size of [{ width: 1440, height: 900 }, { width: 390, height: 844 }, {
       await page.getByRole("button", { name: "展开本页", exact: true }).click();
       await expect(page.getByRole("dialog", { name: "本页详细内容", exact: true })).toContainText("最后一章");
       await page.getByRole("button", { name: "返回放映", exact: true }).click();
+      await page.mouse.move(screen.x + screen.width / 2, screen.y + screen.height - 8);
+      await expect(page.locator(".slide-presentation-controls")).toHaveAttribute("data-visible", "true");
       await page.getByRole("button", { name: "退出放映", exact: true }).click();
       await expect(page.locator(".slide-screen")).not.toHaveClass(/slide-presenting/);
       await expect(page.locator(".slide-page")).toHaveAttribute("aria-busy", "false");

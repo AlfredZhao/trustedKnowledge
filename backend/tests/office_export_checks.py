@@ -225,6 +225,76 @@ class SchemaChecks(unittest.TestCase):
         self.assertAlmostEqual(image['w'] / image['h'], 1600 / 900, places=5)
         self.assertFalse(any(element.get('block') == 'next' for element in page['elements']))
 
+    def test_planner_uses_two_columns_for_short_code_followed_by_landscape_image(self):
+        source = payload()['source']
+        source['assets'] = [{'id': 'screen', 'kind': 'image', 'alt': '结果截图', 'width': 1600, 'height': 900, 'data': 'AA=='}]
+        source['blocks'] = [
+            {'id': 'title', 'type': 'heading', 'level': 1, 'runs': [{'text': '总览'}]},
+            {'id': 'section', 'type': 'heading', 'level': 2, 'runs': [{'text': '示例'}]},
+            {'id': 'code', 'type': 'code', 'language': 'sql', 'text': 'select *\nfrom factory;'},
+            {'id': 'screen-block', 'type': 'graphic', 'asset': 'screen'},
+        ]
+        class Metrics:
+            def lines(self, text, width, size):
+                result, offset = [], 0
+                for line in text.splitlines(True) or ['']:
+                    result.append((offset, offset + len(line))); offset += len(line)
+                return result
+            def width(self, text, size): return len(text.expandtabs(4)) * size
+        planner = engine.Planner(source, engine.load_template_profile(), Metrics())
+        pages = planner.build()
+        page = next(item for item in pages if any(element.get('block') == 'screen-block' for element in item['elements']))
+        code = next(element for element in page['elements'] if element.get('block') == 'code')
+        image = next(element for element in page['elements'] if element.get('block') == 'screen-block')
+        self.assertTrue(code['code'])
+        self.assertEqual(code['size'], planner.profile['pptx']['code_pt'])
+        self.assertLess(code['x'], image['x'])
+        self.assertLess(code['w'], planner.box[2] * .5)
+        self.assertGreaterEqual(image['w'], planner.box[2] * .45)
+
+    def test_planner_wraps_concise_code_inside_the_left_partition(self):
+        source = payload()['source']
+        source['assets'] = [{'id': 'screen', 'kind': 'image', 'alt': '结果截图', 'width': 1600, 'height': 900, 'data': 'AA=='}]
+        source['blocks'] = [
+            {'id': 'title', 'type': 'heading', 'level': 1, 'runs': [{'text': '总览'}]},
+            {'id': 'section', 'type': 'heading', 'level': 2, 'runs': [{'text': '示例'}]},
+            {'id': 'code', 'type': 'code', 'language': 'text', 'text': 'X' * 80},
+            {'id': 'screen-block', 'type': 'graphic', 'asset': 'screen'},
+        ]
+        class Metrics:
+            def lines(self, text, width, size):
+                count = max(1, int(width // size))
+                return [(start, min(len(text), start + count)) for start in range(0, len(text), count)] or [(0, 0)]
+            def width(self, text, size): return len(text.expandtabs(4)) * size
+        planner = engine.Planner(source, engine.load_template_profile(), Metrics())
+        pages = planner.build()
+        page = next(item for item in pages if any(element.get('block') == 'screen-block' for element in item['elements']))
+        code = next(element for element in page['elements'] if element.get('block') == 'code')
+        image = next(element for element in page['elements'] if element.get('block') == 'screen-block')
+        self.assertTrue(code['code'])
+        self.assertLess(code['x'], image['x'])
+        self.assertLess(code['w'], planner.box[2] * .5)
+
+    def test_planner_does_not_squeeze_long_code_beside_an_image(self):
+        source = payload()['source']
+        source['assets'] = [{'id': 'screen', 'kind': 'image', 'alt': '结果截图', 'width': 1600, 'height': 900, 'data': 'AA=='}]
+        source['blocks'] = [
+            {'id': 'title', 'type': 'heading', 'level': 1, 'runs': [{'text': '总览'}]},
+            {'id': 'section', 'type': 'heading', 'level': 2, 'runs': [{'text': '示例'}]},
+            {'id': 'code', 'type': 'code', 'language': 'text', 'text': 'X' * 240},
+            {'id': 'screen-block', 'type': 'graphic', 'asset': 'screen'},
+        ]
+        class Metrics:
+            def lines(self, text, width, size):
+                count = max(1, int(width // size))
+                return [(start, min(len(text), start + count)) for start in range(0, len(text), count)] or [(0, 0)]
+            def width(self, text, size): return len(text.expandtabs(4)) * size
+        planner = engine.Planner(source, engine.load_template_profile(), Metrics())
+        pages = planner.build()
+        code = next(element for page in pages for element in page['elements'] if element.get('block') == 'code')
+        self.assertTrue(code['code'])
+        self.assertEqual(code['w'], planner.box[2])
+
     def test_planner_moves_large_unpaired_screenshot_instead_of_shrinking_it_into_remainder(self):
         source = payload()['source']
         source['assets'] = [{'id': 'screen', 'kind': 'image', 'alt': '界面截图', 'width': 1800, 'height': 1000, 'data': 'AA=='}]

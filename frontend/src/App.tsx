@@ -204,6 +204,7 @@ import { clearApiResponseCache } from "./api/localCache";
 import { Field, FilterClearButton, LoadingStack, MetricTile, SemanticSearchField, VectorRefreshButton, VectorStatusBadge } from "./components/AppShellPrimitives";
 import { MarkdownPreview } from "./components/MarkdownPreview";
 import { MarkdownSlidesButton } from "./components/MarkdownSlidesButton";
+import { registerMarkdownSaveShortcut, registerMarkdownToggleShortcut } from "./utils/markdownSlidesShortcut";
 import { detectCodeLanguage } from "./utils/codeHighlight";
 import { parseKnowledgeImportFile, type KnowledgeImportPreview } from "./utils/knowledgeImport";
 import {
@@ -8634,6 +8635,7 @@ const MarkdownImageTextarea = forwardRef<MarkdownImageTextareaHandle, {
   placeholder?: string;
   disabled?: boolean;
   saveShortcut?: MarkdownSaveShortcut;
+  loadLatestMarkdown?: () => Promise<string>;
 }>(function MarkdownImageTextarea({
   value,
   onChange,
@@ -8641,12 +8643,33 @@ const MarkdownImageTextarea = forwardRef<MarkdownImageTextareaHandle, {
   placeholder,
   disabled,
   saveShortcut,
+  loadLatestMarkdown,
 }, ref) {
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const shortcutRootRef = useRef<HTMLDivElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const slideViewportRef = useRef<MarkdownEditorViewport | null>(null);
   const [isUploadingImage, setIsUploadingImage] = useState(false);
   const [imageError, setImageError] = useState<string | null>(null);
+  const shortcutStateRef = useRef({ disabled, isUploadingImage, saveShortcut });
+  shortcutStateRef.current = { disabled, isUploadingImage, saveShortcut };
+  const hasSaveShortcut = Boolean(saveShortcut);
+
+  useEffect(() => {
+    if (!hasSaveShortcut) return;
+    return registerMarkdownSaveShortcut({
+      root: () => shortcutRootRef.current,
+      disabled: () => {
+        const state = shortcutStateRef.current;
+        return Boolean(state.disabled || state.isUploadingImage || state.saveShortcut?.disabled);
+      },
+      save: () => {
+        const current = shortcutStateRef.current.saveShortcut;
+        if (current?.onSave) void current.onSave();
+        else textareaRef.current?.form?.requestSubmit();
+      },
+    });
+  }, [hasSaveShortcut]);
 
   function restoreEditorSelection(
     selectionStart: number,
@@ -8980,7 +9003,7 @@ const MarkdownImageTextarea = forwardRef<MarkdownImageTextareaHandle, {
   }
 
   return (
-    <div className="space-y-2">
+    <div ref={shortcutRootRef} className="space-y-2">
       <div className="markdown-toolbar rounded-lg p-2">
         <div className="space-y-2">
           <div className="flex flex-wrap items-center justify-between gap-2">
@@ -8991,7 +9014,8 @@ const MarkdownImageTextarea = forwardRef<MarkdownImageTextareaHandle, {
                   {getMarkdownSaveShortcutLabel()} {saveShortcut.label ?? "保存"}
                 </span>
               ) : null}
-              <MarkdownSlidesButton markdown={value} disabled={disabled || isUploadingImage}
+              <MarkdownSlidesButton markdown={value} disabled={disabled || isUploadingImage} loadLatestMarkdown={loadLatestMarkdown}
+                getShortcutScope={() => shortcutRootRef.current}
                 getSourceLine={() => {
                   const textarea = textareaRef.current;
                   if (!textarea) return 0;
@@ -9112,12 +9136,6 @@ function getMarkdownSaveAriaShortcut() {
   return /Macintosh|Mac OS X/.test(navigator.userAgent) ? "Meta+Enter" : "Control+Enter";
 }
 
-function isMarkdownViewToggleShortcut(event: KeyboardEvent) {
-  if (event.code !== "Backslash" || event.altKey || event.shiftKey || event.isComposing) return false;
-  const isMac = /Macintosh|Mac OS X/.test(navigator.userAgent);
-  return isMac ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey;
-}
-
 function getMarkdownViewToggleShortcutLabel() {
   return /Macintosh|Mac OS X/.test(navigator.userAgent) ? "⌘ + \\" : "Ctrl + \\";
 }
@@ -9203,6 +9221,8 @@ function KnowledgeForm({
   onToggleMobileCollapsed?: () => void;
   onSubmit: (event: React.FormEvent<HTMLFormElement>) => void;
 }) {
+  const markdownShortcutRootRef = useRef<HTMLElement | null>(null);
+  const markdownFormRef = useRef<HTMLFormElement | null>(null);
   const knowledgeImportInputRef = useRef<HTMLInputElement>(null);
   const [pendingKnowledgeImport, setPendingKnowledgeImport] = useState<KnowledgeImportPreview | null>(null);
   const [isReadingKnowledgeImport, setIsReadingKnowledgeImport] = useState(false);
@@ -9316,19 +9336,21 @@ function KnowledgeForm({
 
   useEffect(() => {
     if (!isEditing) return;
-
-    function handleKeyDown(event: KeyboardEvent) {
-      if (event.defaultPrevented || !isMarkdownViewToggleShortcut(event)) return;
-      event.preventDefault();
-      setAnswerDisplay(answerView === "edit" ? "preview" : "edit");
-    }
-
-    window.addEventListener("keydown", handleKeyDown);
-    return () => window.removeEventListener("keydown", handleKeyDown);
+    return registerMarkdownToggleShortcut({
+      root: () => markdownShortcutRootRef.current,
+      disabled: () => false,
+      toggle: () => setAnswerDisplay(answerView === "edit" ? "preview" : "edit"),
+    });
   }, [answerView, isEditing]);
 
+  useEffect(() => registerMarkdownSaveShortcut({
+    root: () => markdownShortcutRootRef.current,
+    disabled: () => !canSubmit || isDeleting || isConvertingToTodo,
+    save: () => markdownFormRef.current?.requestSubmit(),
+  }), [canSubmit, isConvertingToTodo, isDeleting]);
+
   return (
-    <section className={`min-w-0 ${embedded ? "" : "rounded-lg border border-white/10 bg-ink-900/74 p-4 shadow-soft-glow backdrop-blur-xl"}`}>
+    <section ref={markdownShortcutRootRef} className={`min-w-0 ${embedded ? "" : "rounded-lg border border-white/10 bg-ink-900/74 p-4 shadow-soft-glow backdrop-blur-xl"}`}>
       <div className={`${isMobileCollapsed ? "mb-0 xl:mb-4" : "mb-4"} flex flex-col gap-4 md:flex-row md:items-start md:justify-between`}>
         <div className="flex min-w-0 items-start justify-between gap-3">
           <div>
@@ -9395,7 +9417,7 @@ function KnowledgeForm({
         </div>
       </div>
 
-      <form className={`space-y-4 ${isMobileCollapsed ? "hidden xl:block" : ""}`} onSubmit={onSubmit}>
+      <form ref={markdownFormRef} className={`space-y-4 ${isMobileCollapsed ? "hidden xl:block" : ""}`} onSubmit={onSubmit}>
         {!isEditing ? (
           <label className="flex items-start gap-3 rounded-lg border border-white/10 bg-white/[0.028] px-3 py-3">
             <input
@@ -10944,6 +10966,8 @@ function BlogFactoryRecords({
   onSelectAdjacent: (direction: "previous" | "next") => void;
   onStatusChange: (status: BlogFactoryStatus) => void;
 }) {
+  const markdownShortcutRootRef = useRef<HTMLDivElement | null>(null);
+  const taskContentSaveShortcutRef = useRef<{ disabled: boolean; save: () => void | Promise<void> }>({ disabled: true, save: () => undefined });
   const totalPages = Math.max(1, Math.ceil(total / BLOG_FACTORY_PAGE_SIZE));
   const rangeStart = total === 0 ? 0 : (page - 1) * BLOG_FACTORY_PAGE_SIZE + 1;
   const rangeEnd = Math.min(page * BLOG_FACTORY_PAGE_SIZE, total);
@@ -11018,6 +11042,13 @@ function BlogFactoryRecords({
     [coverPromptSource, coverPromptSummary, coverPromptTemplate, resolvedCoverPromptConfig, coverPromptTitle],
   );
   const canPublish = publishMarkdown.trim().length > 0 && publishConfigs.length > 0 && !isPublishing;
+  const loadLatestTaskMarkdown = async () => {
+    if (!selectedItem) return editDraft.taskContent;
+    // Preserve deliberate unsaved edits in this tab. Otherwise query the record
+    // detail endpoint so saves made in another tab are visible to the slideshow.
+    if (isTaskContentEditing && editDraft.taskContent !== selectedItem.task_content) return editDraft.taskContent;
+    return (await getBlogFactoryItem(selectedItem.id)).task_content;
+  };
   const selectedMaskRule = maskRules.find((item) => item.id === selectedMaskRuleId) ?? null;
   const canApplyMaskRule =
     selectedItem !== null &&
@@ -11112,24 +11143,31 @@ function BlogFactoryRecords({
       setIsMaskToolsExpanded(false);
     }
   }
+  taskContentSaveShortcutRef.current = {
+    disabled: !isTaskContentEditing || !canSaveItem,
+    save: handleSaveTaskContent,
+  };
 
   useEffect(() => {
     if (!selectedItem) return;
-
-    function handleKeyDown(event: KeyboardEvent) {
-      if (event.defaultPrevented || !isMarkdownViewToggleShortcut(event) || isRecordSaving || isDeleting) return;
-      if (!isDesktopDetailViewport && !isMobileDetailOpen) return;
-      event.preventDefault();
-      if (!isTaskContentEditing) {
-        beginTaskContentEditing();
-        return;
-      }
-      setTaskContentDisplay(taskContentView === "edit" ? "preview" : "edit");
-    }
-
-    window.addEventListener("keydown", handleKeyDown);
-    return () => window.removeEventListener("keydown", handleKeyDown);
+    return registerMarkdownToggleShortcut({
+      root: () => markdownShortcutRootRef.current,
+      disabled: () => isRecordSaving || isDeleting || (!isDesktopDetailViewport && !isMobileDetailOpen),
+      toggle: () => {
+        if (!isTaskContentEditing) beginTaskContentEditing();
+        else setTaskContentDisplay(taskContentView === "edit" ? "preview" : "edit");
+      },
+    });
   }, [isDeleting, isDesktopDetailViewport, isMobileDetailOpen, isRecordSaving, isTaskContentEditing, selectedItem, taskContentView]);
+
+  useEffect(() => {
+    if (!selectedItem) return;
+    return registerMarkdownSaveShortcut({
+      root: () => markdownShortcutRootRef.current,
+      disabled: () => taskContentSaveShortcutRef.current.disabled,
+      save: () => { void taskContentSaveShortcutRef.current.save(); },
+    });
+  }, [selectedItem?.id]);
 
   useEffect(() => {
     if (!pendingContentAssistTarget) return;
@@ -11661,14 +11699,12 @@ function BlogFactoryRecords({
                     ref={taskContentEditorRef}
                     className="control min-h-[420px] resize-y font-mono text-xs leading-6 text-slate-200"
                     value={editDraft.taskContent}
+                    loadLatestMarkdown={loadLatestTaskMarkdown}
                     onChange={(taskContent) => onEditDraftChange({ ...editDraft, taskContent })}
-                    saveShortcut={{
-                      disabled: !canSaveItem,
-                      onSave: handleSaveTaskContent,
-                    }}
                   />
                 ) : editDraft.taskContent.trim() ? (
-                  <MarkdownPreview markdown={editDraft.taskContent} sourceLine={taskContentPreviewSourceLine} showSlides />
+                  <MarkdownPreview markdown={editDraft.taskContent} sourceLine={taskContentPreviewSourceLine} showSlides
+                    loadLatestMarkdown={loadLatestTaskMarkdown} />
                 ) : (
                   <p className="min-h-[420px] whitespace-pre-wrap break-words text-sm leading-7 text-slate-500 [overflow-wrap:anywhere]">未记录</p>
                 )}
@@ -11713,7 +11749,7 @@ function BlogFactoryRecords({
                   {removeLeakedMarkdownCodePlaceholders(selectedItem.task_content)}
                 </p>
               ) : (
-                <MarkdownPreview markdown={selectedItem.task_content} showSlides />
+                <MarkdownPreview markdown={selectedItem.task_content} showSlides loadLatestMarkdown={loadLatestTaskMarkdown} />
               )
             ) : (
               <p className="whitespace-pre-wrap break-words text-sm leading-7 text-slate-400 [overflow-wrap:anywhere]">未记录</p>
@@ -12153,7 +12189,7 @@ function BlogFactoryRecords({
   );
 
   return (
-    <div
+    <div ref={markdownShortcutRootRef}
       className={`grid flex-1 gap-4 px-4 pb-4 pt-2 xl:gap-x-2 ${
         isTaskListCollapsed
           ? "xl:grid-cols-[28px_minmax(0,1fr)]"
@@ -13278,9 +13314,18 @@ function PersonalSecretEditorForm({
   const canSave = draft.system_name.trim().length > 0 && !isSaving && !isDeleting;
   const [notesView, setNotesView] = useState<"edit" | "preview">("edit");
   const notesEditorRef = useRef<HTMLTextAreaElement>(null);
+  const markdownShortcutRootRef = useRef<HTMLDivElement>(null);
+  const saveShortcutRef = useRef({ canSave, onSave });
+  saveShortcutRef.current = { canSave, onSave };
+
+  useEffect(() => registerMarkdownSaveShortcut({
+    root: () => markdownShortcutRootRef.current,
+    disabled: () => !saveShortcutRef.current.canSave,
+    save: () => saveShortcutRef.current.onSave(),
+  }), []);
 
   return (
-    <div className="space-y-4">
+    <div ref={markdownShortcutRootRef} className="space-y-4">
       <div className="grid gap-3 sm:grid-cols-2">
         <Field label="系统名称" icon={<Database size={16} />}>
           <input
@@ -13507,6 +13552,8 @@ function TodoWorkspace({
   onUsernameFilterChange: (username: string) => void;
   onSubmit: (event: React.FormEvent<HTMLFormElement>) => void;
 }) {
+  const markdownShortcutRootRef = useRef<HTMLDivElement | null>(null);
+  const markdownFormRef = useRef<HTMLFormElement | null>(null);
   const {
     editorRef: taskEditorRef,
     previewSourceLine: taskPreviewSourceLine,
@@ -13549,16 +13596,21 @@ function TodoWorkspace({
 
   useEffect(() => {
     if (selectedId === null) return;
-
-    function handleKeyDown(event: KeyboardEvent) {
-      if (event.defaultPrevented || !isMarkdownViewToggleShortcut(event)) return;
-      event.preventDefault();
-      setTaskContentDisplay(taskContentView === "edit" ? "preview" : "edit");
-    }
-
-    window.addEventListener("keydown", handleKeyDown);
-    return () => window.removeEventListener("keydown", handleKeyDown);
+    return registerMarkdownToggleShortcut({
+      root: () => markdownShortcutRootRef.current,
+      disabled: () => false,
+      toggle: () => setTaskContentDisplay(taskContentView === "edit" ? "preview" : "edit"),
+    });
   }, [selectedId, taskContentView]);
+
+  useEffect(() => {
+    if (selectedId === null) return;
+    return registerMarkdownSaveShortcut({
+      root: () => markdownShortcutRootRef.current,
+      disabled: () => !canSave,
+      save: () => markdownFormRef.current?.requestSubmit(),
+    });
+  }, [canSave, selectedId]);
 
   const todoDetailPanel = (
     <>
@@ -13623,7 +13675,7 @@ function TodoWorkspace({
       ) : null}
 
       {selectedId !== null ? (
-        <form className="space-y-4" onSubmit={onSubmit}>
+        <form ref={markdownFormRef} className="space-y-4" onSubmit={onSubmit}>
           <Field label="任务目标" icon={<Sparkles size={16} />}>
             <input
               className="control"
@@ -13760,7 +13812,7 @@ function TodoWorkspace({
   );
 
   return (
-    <div className={`grid flex-1 gap-4 px-4 pb-4 pt-2 xl:gap-x-2 ${isTodoListCollapsed ? "xl:grid-cols-[28px_minmax(520px,1.2fr)]" : "xl:grid-cols-[minmax(340px,0.8fr)_minmax(520px,1.2fr)]"}`}>
+    <div ref={markdownShortcutRootRef} className={`grid flex-1 gap-4 px-4 pb-4 pt-2 xl:gap-x-2 ${isTodoListCollapsed ? "xl:grid-cols-[28px_minmax(520px,1.2fr)]" : "xl:grid-cols-[minmax(340px,0.8fr)_minmax(520px,1.2fr)]"}`}>
       <section className={`relative min-w-0 rounded-lg border border-white/10 bg-ink-900/72 shadow-soft-glow backdrop-blur-xl ${isTodoListCollapsed ? "p-4 xl:p-0" : "p-4"}`}>
         <div className={isTodoListCollapsed ? "xl:hidden" : "xl:pr-7"}>
         <div className="mb-5 flex flex-col gap-4 md:flex-row md:items-start md:justify-between">
@@ -17024,6 +17076,11 @@ function SkillManager({
   const [abilityMode, setAbilityMode] = useState<"agents" | "skills">("agents");
   const [activeSkillId, setActiveSkillId] = useState<string | null>(null);
   const skillButtonRefs = useRef(new Map<string, HTMLButtonElement>());
+  const markdownShortcutRootRef = useRef<HTMLDivElement>(null);
+  const createSkillDialogRef = useRef<HTMLElement>(null);
+  const createSkillFormRef = useRef<HTMLFormElement>(null);
+  const skillSaveShortcutRef = useRef({ canCreate, canSaveFile, isSelectedSkillMarkdown, onSaveFile });
+  skillSaveShortcutRef.current = { canCreate, canSaveFile, isSelectedSkillMarkdown, onSaveFile };
   const [expandedSkillDirectories, setExpandedSkillDirectories] = useState<Set<string>>(() => new Set());
   const skillFileGroups = useMemo(() => {
     const rootFiles: SkillFile[] = [];
@@ -17059,6 +17116,21 @@ function SkillManager({
   useEffect(() => {
     if (activeSkillId && !items.some((skill) => skill.id === activeSkillId)) setActiveSkillId(null);
   }, [activeSkillId, items]);
+
+  useEffect(() => registerMarkdownSaveShortcut({
+    root: () => markdownShortcutRootRef.current,
+    disabled: () => !skillSaveShortcutRef.current.isSelectedSkillMarkdown || !skillSaveShortcutRef.current.canSaveFile,
+    save: () => skillSaveShortcutRef.current.onSaveFile(),
+  }), []);
+
+  useEffect(() => {
+    if (!isCreateSkillDialogOpen) return;
+    return registerMarkdownSaveShortcut({
+      root: () => createSkillDialogRef.current,
+      disabled: () => !skillSaveShortcutRef.current.canCreate,
+      save: () => createSkillFormRef.current?.requestSubmit(),
+    });
+  }, [isCreateSkillDialogOpen]);
 
   function selectSkill(skillId: string, focus = false) {
     setActiveSkillId(skillId);
@@ -17116,7 +17188,7 @@ function SkillManager({
   }
 
   return (
-    <div className={`grid flex-1 gap-4 px-4 pb-4 pt-2 xl:gap-x-2 ${isSkillSidebarCollapsed ? "xl:grid-cols-[28px_minmax(0,1fr)]" : "xl:grid-cols-[380px_minmax(0,1fr)]"}`}>
+    <div ref={markdownShortcutRootRef} className={`grid flex-1 gap-4 px-4 pb-4 pt-2 xl:gap-x-2 ${isSkillSidebarCollapsed ? "xl:grid-cols-[28px_minmax(0,1fr)]" : "xl:grid-cols-[380px_minmax(0,1fr)]"}`}>
       <aside className={`relative min-w-0 rounded-lg border border-white/10 bg-ink-900/72 shadow-soft-glow backdrop-blur-xl ${isSkillSidebarCollapsed ? "xl:p-0" : "p-2.5"}`}>
         <div className={isSkillSidebarCollapsed ? "space-y-4 xl:hidden" : "space-y-4 xl:pr-7"}>
         <section className="rounded-lg border border-white/10 bg-ink-900/72 p-4 shadow-soft-glow backdrop-blur-xl">
@@ -17415,9 +17487,9 @@ function SkillManager({
         ) : null}
       </section>
       {isCreateSkillDialogOpen ? <div className="fixed inset-0 z-[60] flex items-end bg-black/62 px-0 backdrop-blur-sm sm:items-center sm:justify-center sm:px-4" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget && !isSaving) setIsCreateSkillDialogOpen(false); }}>
-        <section aria-modal="true" className="flex max-h-[100dvh] w-full max-w-3xl flex-col overflow-hidden rounded-t-lg border border-mint-300/20 bg-ink-900 shadow-soft-glow sm:max-h-[88vh] sm:rounded-lg" role="dialog" aria-label="新建自定义 Skill">
+        <section ref={createSkillDialogRef} aria-modal="true" className="flex max-h-[100dvh] w-full max-w-3xl flex-col overflow-hidden rounded-t-lg border border-mint-300/20 bg-ink-900 shadow-soft-glow sm:max-h-[88vh] sm:rounded-lg" role="dialog" aria-label="新建自定义 Skill">
           <div className="flex shrink-0 items-start justify-between gap-4 border-b border-white/10 p-4 sm:p-5"><div><div className="mb-2 flex items-center gap-2 text-sm text-mint-300"><FilePlus2 size={17} />New Skill</div><h2 className="text-xl font-semibold text-slate-50">新建自定义 Skill</h2><p className="mt-1 text-xs leading-5 text-slate-500">填写内容或使用 AI 创建生成草稿；点击新建才会保存。</p></div><button className="grid h-10 w-10 shrink-0 place-items-center rounded-lg border border-white/10 bg-white/[0.035] text-slate-300" disabled={isSaving} title="关闭" type="button" onClick={() => setIsCreateSkillDialogOpen(false)}><X size={17} /></button></div>
-          <form className="min-h-0 flex-1 space-y-3 overflow-y-auto p-4 sm:p-5" onSubmit={onCreate}>
+          <form ref={createSkillFormRef} className="min-h-0 flex-1 space-y-3 overflow-y-auto p-4 sm:p-5" onSubmit={onCreate}>
             <input className="control h-10" value={newDraft.name} onChange={(event) => onNewDraftChange({ ...newDraft, name: event.target.value })} placeholder="Skill 名称" />
             <textarea className="control min-h-20 resize-none" value={newDraft.description} onChange={(event) => onNewDraftChange({ ...newDraft, description: event.target.value })} placeholder="描述这个 skill 会如何影响输出结构、语气或排版。" />
             <SkillAiCreation draft={newDraft} disabled={isSaving} modelOptions={modelOptions} onApply={(content) => onNewDraftChange({ ...newDraft, content })} />
