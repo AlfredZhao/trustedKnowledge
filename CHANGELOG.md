@@ -9,7 +9,7 @@ The format follows the common GitHub changelog convention inspired by
 
 ## 本次版本更新
 
-### [Unreleased]
+### [1.0.6] - 2026-12-03
 
 #### Added / 新增
 
