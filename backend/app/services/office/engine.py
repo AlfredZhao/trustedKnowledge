@@ -108,7 +108,6 @@ class Planner:
         self.y = 0.0
         self.box = [value * 72 for value in profile["pptx"]["body_inches"]]
         self.sequence = 0
-        self.section_pages = 0
         # Persists across automatic continuation pages; reset only for a new H2.
         self.section_has_subsection = False
 
@@ -156,9 +155,7 @@ class Planner:
             raise ValueError('幻灯片超过 160 页，请拆分文档后导出。')
         if title is not None:
             self.title = title
-            self.section_pages = 0
-        display = self.title if self.section_pages == 0 else f"{self.title}（续）"
-        self.section_pages += 1
+        display = self.title
         title_runs = runs if runs is not None else [{"text": display}]
         heading = self.heading(title_runs, 11.67 * 72, 94, (32, 30, 28, 26, 24), 2, '章节标题')
         self.page = {"layout": "content", "title": display, "elements": []}
@@ -449,7 +446,6 @@ class Planner:
                 self.add({"kind": "text", "block": None, "x": .87 * 72, "y": version_y, "w": 5.55 * 72, "h": .6 * 72,
                           "size": 14, "runs": [{"text": self.profile['sample_metadata']['version']}]})
                 self.page = None; self.title = "概览"
-                self.section_pages = 0
                 self.section_has_subsection = False
             elif kind == "heading" and block["level"] <= 2:
                 if any('asset' in run for run in block['runs']):

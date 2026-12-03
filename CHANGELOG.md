@@ -17,6 +17,8 @@ The format follows the common GitHub changelog convention inspired by
 
 #### Changed / 变更
 
+- AIBS 幻灯片同一章节自动分页后直接重复原章节标题，不再机械追加“（续）”，使预览与导出的 PPT 更符合专业汇报的标题表达习惯。
+
 - 强化变更日志维护规则：每次写入 `CHANGELOG.md` 前必须先检查文件头部是否已有 `[Unreleased]`；如存在，只能更新该区域对应的 `Added`、`Changed` 或 `Fixed`，不得将新条目写入已发布版本。
 
 #### Fixed / 修复

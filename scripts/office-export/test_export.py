@@ -61,7 +61,7 @@ class LayoutTests(unittest.TestCase):
         for first, second in zip(elements, elements[1:]):
             self.assertLess(first['y'] + first['h'], second['y'])
 
-    def test_section_titles_and_continuations_stay_above_body(self):
+    def test_section_titles_repeat_without_continuation_suffix_and_stay_above_body(self):
         title = '章节标题 GRAPH_TABLE 机制 ' * 3
         planner = Planner({'assets': [], 'blocks': []}, self.profile, self.metrics)
         planner.new_page(title, 'heading')
@@ -70,7 +70,8 @@ class LayoutTests(unittest.TestCase):
             item = page['elements'][0]
             self.assertLess(item['y'] + item['h'], planner.box[1])
             self.assertEqual(''.join(text_of(line) for line in item['line_runs']), text_of(item['runs']))
-        self.assertTrue(planner.pages[-1]['title'].endswith('（续）'))
+        self.assertEqual([page['title'] for page in planner.pages], [title, title])
+        self.assertEqual(text_of(planner.pages[-1]['elements'][0]['runs']), title)
 
     def test_preferred_colon_break_never_rejects_otherwise_fitting_title(self):
         title = '主' * 10 + '：' + '文' * 25
