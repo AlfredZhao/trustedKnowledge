@@ -1,6 +1,6 @@
 services:
   backend:
-    image: "${TRUSTED_KNOWLEDGE_BACKEND_IMAGE:-localhost/trustedknowledge-backend:latest}"
+    image: "${TRUSTED_KNOWLEDGE_BACKEND_IMAGE:-ghcr.io/alfredzhao/trustedknowledge-backend:latest}"
     env_file:
       - .env.docker
     environment:
@@ -22,7 +22,7 @@ services:
     restart: unless-stopped
 
   frontend:
-    image: "${TRUSTED_KNOWLEDGE_FRONTEND_IMAGE:-localhost/trustedknowledge-frontend:latest}"
+    image: "${TRUSTED_KNOWLEDGE_FRONTEND_IMAGE:-ghcr.io/alfredzhao/trustedknowledge-frontend:latest}"
     depends_on:
       backend:
         condition: service_healthy

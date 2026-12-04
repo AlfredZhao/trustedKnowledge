@@ -159,7 +159,7 @@ import {
   readCachedCurrentRecords,
   updateCurrentRecord,
 } from "./api/currentRecords";
-import { releaseCodeToGithub, restartServices, syncCodeToGithub } from "./api/system";
+import { fetchSystemCapabilities, releaseCodeToGithub, restartServices, syncCodeToGithub } from "./api/system";
 import {
   cancelEnglishMaterialCompletionJob,
   createEnglishMaterial,
@@ -415,6 +415,7 @@ import type {
   SkillDraft,
   SkillFile,
   SkillSummary,
+  SystemCapabilities,
   SystemRestartResponse,
   TodoDraft,
   TodoItem,
@@ -1138,6 +1139,11 @@ function App() {
   const [overviewSearchGroups, setOverviewSearchGroups] = useState<OverviewSearchGroup[]>([]);
   const [isOverviewSearchLoading, setIsOverviewSearchLoading] = useState(false);
   const [overviewSearchError, setOverviewSearchError] = useState<string | null>(null);
+  const [systemCapabilities, setSystemCapabilities] = useState<SystemCapabilities>({
+    semantic_search_enabled: false,
+    embedding_model_name: "BGE_BASE",
+    semantic_search_message: "正在检测 BGE_BASE 配置状态，近似检索与向量刷新暂不可用。",
+  });
   const [aiCodingPrompt, setAiCodingPrompt] = useState(restoredUiState.aiCoding.prompt);
   const [aiCodingModelName, setAiCodingModelName] = useState(
     restoredUiState.aiCoding.modelName === AI_CODING_DEFAULT_MODEL ||
@@ -1431,6 +1437,36 @@ function App() {
     setTodoUsername((current) => resolveScopedUsernameFilter(authUser, current));
     setEnglishMaterialUsername((current) => resolveScopedUsernameFilter(authUser, current));
   }, [authUser]);
+
+  useEffect(() => {
+    if (!apiKey || !authUser) return;
+    let mounted = true;
+    fetchSystemCapabilities()
+      .then((capabilities) => {
+        if (!mounted) return;
+        setSystemCapabilities(capabilities);
+      })
+      .catch(() => {
+        if (!mounted) return;
+        setSystemCapabilities({
+          semantic_search_enabled: false,
+          embedding_model_name: "BGE_BASE",
+          semantic_search_message: "无法确认 BGE_BASE 配置状态，近似检索与向量刷新暂不可用。",
+        });
+      });
+    return () => { mounted = false; };
+  }, [apiKey, authUser]);
+
+  useEffect(() => {
+    if (systemCapabilities.semantic_search_enabled) return;
+    setOverviewSearchMode("keyword");
+    setBlogFactorySemanticQuery("");
+    setBlogFactoryVectorStatus("all");
+    setEnglishMaterialSemanticQuery("");
+    setEnglishMaterialVectorStatus("all");
+    setHistorySemanticQuery("");
+    setHistoryVectorStatus("all");
+  }, [systemCapabilities.semantic_search_enabled]);
 
   useEffect(() => {
     if (activeView !== "workbench") {
@@ -5944,6 +5980,8 @@ function App() {
                 selectedSearchCategories={overviewSearchCategories}
                 isSearchLoading={isOverviewSearchLoading}
                 searchError={overviewSearchError}
+                semanticSearchEnabled={systemCapabilities.semantic_search_enabled}
+                semanticSearchMessage={systemCapabilities.semantic_search_message}
                 onSearchQueryChange={setOverviewSearchQuery}
                 onSearchModeChange={handleOverviewSearchModeChange}
                 onSearchCategoryToggle={handleOverviewSearchCategoryToggle}
@@ -6134,6 +6172,8 @@ function App() {
               publishSuccess={blogPublishSuccess}
               isPublishing={isBlogPublishing}
               isVectorRefreshing={isBlogFactoryVectorRefreshing}
+              semanticSearchEnabled={systemCapabilities.semantic_search_enabled}
+              semanticSearchMessage={systemCapabilities.semantic_search_message}
               modelOptions={historyAskModelOptions}
               editDraft={blogFactoryEditDraft}
               coverPromptTemplate={blogFactoryCoverPromptTemplate}
@@ -6358,6 +6398,8 @@ function App() {
               loadError={englishMaterialError}
               saveError={englishMaterialSaveError}
               isVectorRefreshing={isEnglishMaterialVectorRefreshing}
+              semanticSearchEnabled={systemCapabilities.semantic_search_enabled}
+              semanticSearchMessage={systemCapabilities.semantic_search_message}
               modelOptions={historyAskModelOptions}
               filters={{
                 username: englishMaterialUsername,
@@ -6428,6 +6470,8 @@ function App() {
                 loadError={historyError}
                 isVectorRefreshing={isHistoryVectorRefreshing}
                 semanticQuery={historySemanticQuery}
+                semanticSearchEnabled={systemCapabilities.semantic_search_enabled}
+                semanticSearchMessage={systemCapabilities.semantic_search_message}
                 filters={{
                   type: historyType,
                   username: historyUsername,
@@ -10878,6 +10922,8 @@ function BlogFactoryRecords({
   hasCopiedTask,
   isRefreshing,
   isVectorRefreshing,
+  semanticSearchEnabled,
+  semanticSearchMessage,
   modelOptions,
   filters,
   onFilterChange,
@@ -10941,6 +10987,8 @@ function BlogFactoryRecords({
   hasCopiedTask: boolean;
   isRefreshing: boolean;
   isVectorRefreshing: boolean;
+  semanticSearchEnabled: boolean;
+  semanticSearchMessage: string | null;
   modelOptions: { value: string; label: string }[];
   filters: BlogFactoryFilters;
   onFilterChange: (filters: Partial<BlogFactoryFilters>) => void;
@@ -12236,7 +12284,7 @@ function BlogFactoryRecords({
                 <RefreshCw className={isRefreshing ? "animate-spin" : ""} size={15} />
                 {isRefreshing ? "刷新中" : "刷新列表"}
               </button>
-              {authUser?.is_admin ? <VectorRefreshButton isRefreshing={isVectorRefreshing} onRefresh={onRefreshVectors} /> : null}
+              {authUser?.is_admin ? <VectorRefreshButton disabled={!semanticSearchEnabled} disabledReason={semanticSearchMessage} isRefreshing={isVectorRefreshing} onRefresh={onRefreshVectors} /> : null}
               <button
                 className="flex h-8 items-center gap-1.5 rounded-md border border-white/10 bg-white/[0.035] px-2.5 text-xs text-slate-300 transition hover:border-mint-300/30 hover:text-mint-200"
                 type="button"
@@ -12251,6 +12299,8 @@ function BlogFactoryRecords({
           {isFiltersExpanded ? (
             <div className="mt-3 grid gap-3 sm:grid-cols-2">
             <SemanticSearchField
+              disabled={!semanticSearchEnabled}
+              disabledMessage={semanticSearchMessage}
               isActive={Boolean(filters.semanticQuery)}
               value={semanticQueryDraft}
               placeholder="按任务内容语义检索"
@@ -14533,6 +14583,8 @@ function EnglishMaterialsWorkspace({
   loadError,
   saveError,
   isVectorRefreshing,
+  semanticSearchEnabled,
+  semanticSearchMessage,
   modelOptions,
   filters,
   onDraftChange,
@@ -14567,6 +14619,8 @@ function EnglishMaterialsWorkspace({
   loadError: string | null;
   saveError: string | null;
   isVectorRefreshing: boolean;
+  semanticSearchEnabled: boolean;
+  semanticSearchMessage: string | null;
   modelOptions: { value: string; label: string }[];
   filters: EnglishMaterialFilters;
   onDraftChange: (draft: EnglishMaterialDraft) => void;
@@ -14644,7 +14698,14 @@ function EnglishMaterialsWorkspace({
               {activeFilterCount > 0 ? <span className="rounded-md border border-mint-300/20 bg-mint-300/10 px-1.5 py-0.5 text-[11px] font-medium text-mint-200">已筛选 {activeFilterCount} 项</span> : null}
             </div>
             <div className="flex items-center gap-2">
-              {authUser?.is_admin ? <VectorRefreshButton isRefreshing={isVectorRefreshing} onRefresh={onRefreshVectors} /> : null}
+              {authUser?.is_admin ? (
+                <VectorRefreshButton
+                  disabled={!semanticSearchEnabled}
+                  disabledReason={semanticSearchMessage}
+                  isRefreshing={isVectorRefreshing}
+                  onRefresh={onRefreshVectors}
+                />
+              ) : null}
               <button className="flex h-8 items-center gap-1.5 rounded-md border border-white/10 bg-white/[0.035] px-2.5 text-xs text-slate-300 transition hover:border-mint-300/30 hover:text-mint-200" type="button" aria-expanded={isFiltersExpanded} onClick={() => setIsFiltersExpanded((expanded) => !expanded)}>
                 {isFiltersExpanded ? <ChevronUp size={15} /> : <ChevronDown size={15} />}
                 {isFiltersExpanded ? "收起" : "展开"}
@@ -14655,6 +14716,8 @@ function EnglishMaterialsWorkspace({
           <div className="mt-3 space-y-3">
           <div className="grid gap-3 md:grid-cols-[minmax(260px,1fr)_minmax(130px,0.42fr)_minmax(130px,0.42fr)]">
           <SemanticSearchField
+            disabled={!semanticSearchEnabled}
+            disabledMessage={semanticSearchMessage}
             isActive={Boolean(filters.semanticQuery)}
             value={semanticQueryDraft}
             placeholder="按完整脚本语义检索"

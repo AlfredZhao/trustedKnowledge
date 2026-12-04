@@ -8,7 +8,9 @@ from fastapi import APIRouter, Depends, HTTPException, status
 
 from app.core.config import settings
 from app.core.security import require_api_key
-from app.schemas.system import GithubReleaseRequest, GithubSyncResponse, RestartRequest, RestartResponse
+from app.db.capabilities import EMBEDDING_MODEL_NAME, MISSING_EMBEDDING_MODEL_MESSAGE, has_embedding_model
+from app.db.oracle import acquire_connection
+from app.schemas.system import GithubReleaseRequest, GithubSyncResponse, RestartRequest, RestartResponse, SystemCapabilitiesResponse, SystemInfoResponse
 
 
 router = APIRouter(prefix="/system", tags=["system"], dependencies=[Depends(require_api_key)])
@@ -23,6 +25,31 @@ GITHUB_SYNC_TIMEOUT_SECONDS = 600
 
 _last_restart_requested_at = 0.0
 _github_sync_lock = asyncio.Lock()
+_system_started_at = datetime.now(UTC)
+_system_started_monotonic = time.monotonic()
+
+
+@router.get("/info", response_model=SystemInfoResponse)
+async def get_system_info() -> SystemInfoResponse:
+    return SystemInfoResponse(
+        version=str(getattr(settings, "app_version", "development") or "development"),
+        git_commit=str(getattr(settings, "git_commit", "unknown") or "unknown"),
+        build_time=str(getattr(settings, "build_time", "unknown") or "unknown"),
+        deployment_mode=str(getattr(settings, "deployment_mode", "development") or "development"),
+        started_at=_system_started_at.isoformat(),
+        uptime_seconds=max(0, int(time.monotonic() - _system_started_monotonic)),
+    )
+
+
+@router.get("/capabilities", response_model=SystemCapabilitiesResponse)
+async def get_system_capabilities() -> SystemCapabilitiesResponse:
+    async with acquire_connection() as connection:
+        semantic_search_enabled = await has_embedding_model(connection)
+    return SystemCapabilitiesResponse(
+        semantic_search_enabled=semantic_search_enabled,
+        embedding_model_name=EMBEDDING_MODEL_NAME,
+        semantic_search_message=None if semantic_search_enabled else MISSING_EMBEDDING_MODEL_MESSAGE,
+    )
 
 
 @router.post("/restart", response_model=RestartResponse, status_code=status.HTTP_202_ACCEPTED)

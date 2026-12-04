@@ -1,6 +1,6 @@
 import re
 import unittest
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 from tests.support import prepare_backend_imports
 
@@ -54,7 +54,10 @@ class HistoryRepositoryTests(unittest.IsolatedAsyncioTestCase):
         cursor = FakeCursor()
         auth = AuthContext(user_id=10, username="alice", is_admin=False, is_admin_role=False, visible_user_ids=(10,))
 
-        with patch("app.repositories.history.acquire_connection", return_value=FakeAcquire(FakeConnection(cursor))):
+        with (
+            patch("app.repositories.history.acquire_connection", return_value=FakeAcquire(FakeConnection(cursor))),
+            patch("app.repositories.history.require_embedding_model", new=AsyncMock()),
+        ):
             await history.list_history(limit=20, offset=0, semantic_query="Oracle vector search", auth_context=auth)
 
         count_sql, count_params = cursor.executed[0]

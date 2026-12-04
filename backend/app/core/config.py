@@ -6,6 +6,11 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
 class Settings(BaseSettings):
+    app_version: str = Field("development", validation_alias="TRUSTED_KNOWLEDGE_APP_VERSION")
+    git_commit: str = Field("unknown", validation_alias="TRUSTED_KNOWLEDGE_GIT_COMMIT")
+    build_time: str = Field("unknown", validation_alias="TRUSTED_KNOWLEDGE_BUILD_TIME")
+    deployment_mode: str = Field("development", validation_alias="TRUSTED_KNOWLEDGE_DEPLOYMENT_MODE")
+    require_database_schema_version: bool = Field(False, validation_alias="TRUSTED_KNOWLEDGE_REQUIRE_DATABASE_SCHEMA_VERSION")
     db_user: str = Field(..., validation_alias="TRUSTED_KNOWLEDGE_DB_USER")
     db_password: str = Field(..., validation_alias="TRUSTED_KNOWLEDGE_DB_PASSWORD")
     db_dsn: str = Field(..., validation_alias="TRUSTED_KNOWLEDGE_DB_DSN")

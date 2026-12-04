@@ -1,7 +1,21 @@
 FROM python:3.12-slim
 
+ARG APP_VERSION=development
+ARG GIT_COMMIT=unknown
+ARG BUILD_TIME=unknown
+
+LABEL org.opencontainers.image.source="https://github.com/AlfredZhao/trustedKnowledge" \
+      org.opencontainers.image.version="${APP_VERSION}" \
+      org.opencontainers.image.revision="${GIT_COMMIT}" \
+      org.opencontainers.image.created="${BUILD_TIME}"
+
 ENV PYTHONDONTWRITEBYTECODE=1 \
-    PYTHONUNBUFFERED=1
+    PYTHONUNBUFFERED=1 \
+    TRUSTED_KNOWLEDGE_APP_VERSION="${APP_VERSION}" \
+    TRUSTED_KNOWLEDGE_GIT_COMMIT="${GIT_COMMIT}" \
+    TRUSTED_KNOWLEDGE_BUILD_TIME="${BUILD_TIME}" \
+    TRUSTED_KNOWLEDGE_DEPLOYMENT_MODE="container" \
+    TRUSTED_KNOWLEDGE_REQUIRE_DATABASE_SCHEMA_VERSION="true"
 
 WORKDIR /app/backend
 

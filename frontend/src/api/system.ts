@@ -1,4 +1,4 @@
-import type { GithubSyncResponse, SystemRestartResponse } from "../types";
+import type { GithubSyncResponse, SystemCapabilities, SystemInfo, SystemRestartResponse } from "../types";
 import { apiUrl, request } from "./client";
 
 export async function restartServices(): Promise<SystemRestartResponse> {
@@ -29,4 +29,12 @@ export async function checkBackendHealth(): Promise<boolean> {
   } catch {
     return false;
   }
+}
+
+export async function fetchSystemInfo(): Promise<SystemInfo> {
+  return request<SystemInfo>(`/api/system/info?request_time=${Date.now()}`);
+}
+
+export async function fetchSystemCapabilities(): Promise<SystemCapabilities> {
+  return request<SystemCapabilities>(`/api/system/capabilities?request_time=${Date.now()}`);
 }

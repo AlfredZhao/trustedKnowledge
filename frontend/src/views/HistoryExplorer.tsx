@@ -45,6 +45,8 @@ export default function HistoryExplorer({
   isLoading,
   loadError,
   semanticQuery,
+  semanticSearchEnabled,
+  semanticSearchMessage,
   filters,
   onFilterChange,
   isVectorRefreshing,
@@ -61,6 +63,8 @@ export default function HistoryExplorer({
   isLoading: boolean;
   loadError: string | null;
   semanticQuery: string;
+  semanticSearchEnabled: boolean;
+  semanticSearchMessage: string | null;
   filters: HistoryFilters;
   onFilterChange: (filters: Partial<HistoryFilters>) => void;
   isVectorRefreshing: boolean;
@@ -106,7 +110,7 @@ export default function HistoryExplorer({
               ) : null}
             </div>
             <div className="flex items-center gap-2">
-              {isAdminUser ? <VectorRefreshButton isRefreshing={isVectorRefreshing} onRefresh={onRefreshVectors} /> : null}
+              {isAdminUser ? <VectorRefreshButton disabled={!semanticSearchEnabled} disabledReason={semanticSearchMessage} isRefreshing={isVectorRefreshing} onRefresh={onRefreshVectors} /> : null}
               <button
                 className="flex h-8 items-center gap-1.5 rounded-md border border-white/10 bg-white/[0.035] px-2.5 text-xs text-slate-300 transition hover:border-mint-300/30 hover:text-mint-200"
                 type="button"
@@ -121,7 +125,7 @@ export default function HistoryExplorer({
 
           {isFiltersExpanded ? (
             <div className="mt-3 grid gap-4 md:grid-cols-2 xl:grid-cols-4">
-            <SemanticSearchField isActive={isSimilaritySearch} value={semanticQueryDraft} placeholder="输入语义描述，例如：Oracle 向量检索" onChange={setSemanticQueryDraft} onSearch={() => onSemanticSearch(semanticQueryDraft.trim())} />
+            <SemanticSearchField disabled={!semanticSearchEnabled} disabledMessage={semanticSearchMessage} isActive={isSimilaritySearch} value={semanticQueryDraft} placeholder="输入语义描述，例如：Oracle 向量检索" onChange={setSemanticQueryDraft} onSearch={() => onSemanticSearch(semanticQueryDraft.trim())} />
 
             <Field label="用户" icon={<ShieldCheck size={16} />}>
               <select

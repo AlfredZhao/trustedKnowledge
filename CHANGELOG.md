@@ -9,6 +9,22 @@ The format follows the common GitHub changelog convention inspired by
 
 ## 本次版本更新
 
+### [1.0.7] - 2026-12-04
+
+#### Added / 新增
+
+- 总览右上角新增软件版本入口和系统信息弹窗，分别展示前端、后端版本、Git Commit、构建时间、部署模式、后端启动时间与运行时长，并在前后端版本不一致时明确预警；容器镜像同步写入标准 OCI 版本标签和运行时构建元数据。
+
+- 新增 `scripts/database/oracle` Oracle 26ai 初始化与升级体系，包含环境预检、版本化迁移、可重复对象、空表版 `V_LLM_USAGE`、独立 `BGE_BASE` 导入脚本和最终验证；已在空测试 Schema 连续安装两次并完成缺失字段升级回归。
+
+#### Changed / 变更
+
+- Docker 预构建部署默认从 `ghcr.io/alfredzhao/trustedknowledge-backend` 和 `ghcr.io/alfredzhao/trustedknowledge-frontend` 拉取镜像；重新整理 `.env.docker.example`，将必填、条件配置和可选覆盖项分组，并补充源码构建、固定版本及离线镜像标签说明。
+
+- 容器后端启动时校验数据库迁移版本；缺少 `BGE_BASE` 时保留非向量功能，禁用总览、历史查询、英语素材和可信工厂中的近似检索及向量刷新，并提示实施人员先导入模型。
+
+#### Fixed / 修复
+
 ### [1.0.6] - 2026-12-03
 
 #### Added / 新增

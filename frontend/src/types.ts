@@ -660,3 +660,18 @@ export interface GithubSyncResponse {
   log_path: string;
   completed_at: string;
 }
+
+export interface SystemInfo {
+  version: string;
+  git_commit: string;
+  build_time: string;
+  deployment_mode: string;
+  started_at: string;
+  uptime_seconds: number;
+}
+
+export interface SystemCapabilities {
+  semantic_search_enabled: boolean;
+  embedding_model_name: string;
+  semantic_search_message: string | null;
+}

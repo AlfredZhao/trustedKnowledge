@@ -6,6 +6,7 @@ from typing import Any
 import oracledb
 
 from app.db.oracle import acquire_connection
+from app.db.capabilities import require_embedding_model
 from app.repositories.knowledge import get_knowledge_by_id
 from app.repositories.users import AuthContext, append_requested_username_clause, append_user_visibility_clause
 from app.schemas.blog_factory import (
@@ -286,6 +287,8 @@ async def list_blog_factory_items(
     sort_direction = "asc" if sort_dir == "asc" else "desc"
 
     async with acquire_connection() as connection:
+        if semantic_query:
+            await require_embedding_model(connection)
         await _ensure_blog_factory_table(connection)
         clauses, params = _build_filters(q, semantic_query, factory_status, topic, knowledge_id, v_needs_update, auth_context)
         await append_requested_username_clause(
@@ -332,8 +335,9 @@ async def list_blog_factory_items(
 
 async def refresh_blog_factory_vectors() -> None:
     async with acquire_connection() as connection:
+        await require_embedding_model(connection)
         cursor = connection.cursor()
-        await cursor.execute("begin pkg_ai_assistant.refresh_blog_factory_vectors; end;")
+        await cursor.execute("begin tk_vector_maintenance.refresh_blog_factory_vectors; end;")
         await connection.commit()
 
 

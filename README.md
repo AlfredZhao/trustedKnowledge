@@ -44,6 +44,14 @@ docs/        产品与回归说明
 
    在 `.env` 中至少填写数据库连接、管理员密码和 API Key；如需使用个人机密功能，还应配置稳定的 `TRUSTED_KNOWLEDGE_PERSONAL_SECRET_KEY`。
 
+   新环境或升级环境先使用应用 Schema 执行数据库安装器：
+
+   ```bash
+   sql -name your_connection @scripts/database/oracle/install.sql
+   ```
+
+   数据库要求 Oracle AI Database 26ai、`AL32UTF8` 和 `MAX_STRING_SIZE=EXTENDED`。安装器可重复执行；`BGE_BASE` 为可选的独立导入步骤，缺少时近似检索和向量刷新会禁用，详见 `scripts/database/oracle/README.md`。
+
 2. 安装依赖：
 
    ```bash
@@ -74,6 +82,8 @@ Docker Compose 会构建 React/Nginx 前端和 FastAPI 后端；Oracle 数据库
 ```bash
 cp .env.docker.example .env.docker
 # 编辑 .env.docker，填写 Oracle 地址和所有必需密钥
+# 首次部署或升级镜像前，先对目标应用 Schema 执行：
+sql -name your_connection @scripts/database/oracle/install.sql
 docker compose --env-file .env.docker up -d --build
 ```
 
@@ -101,19 +111,47 @@ docker compose --env-file .env.docker down
 
 ### 预构建镜像部署（Docker / Podman）
 
-`compose.deploy.yml` 只引用镜像、不读取源码构建，适合镜像仓库发布或离线导入。先在构建机器生成与默认配置匹配的镜像：
+`compose.deploy.yml` 只引用镜像、不读取源码构建，适合直接使用 GHCR 发布镜像或离线导入。默认镜像为：
 
 ```bash
-podman build -f backend/Dockerfile -t localhost/trustedknowledge-backend:latest .
-podman build -f frontend/Dockerfile -t localhost/trustedknowledge-frontend:latest .
+ghcr.io/alfredzhao/trustedknowledge-backend:latest
+ghcr.io/alfredzhao/trustedknowledge-frontend:latest
 ```
 
-将镜像推送到仓库时，在 `.env.docker` 中把下列值改为完整仓库地址；离线使用 `podman save` / `podman load` 时可保留默认的 `localhost` 名称：
+每次部署新版本镜像前，先从同版本源码包执行 `scripts/database/oracle/install.sql`。容器后端会校验迁移版本，数据库未初始化或版本落后时会拒绝启动，避免以新代码连接旧表结构。
+
+生产部署建议将前后端固定为同一个版本标签，避免 `latest` 更新后发生非预期升级：
 
 ```env
-TRUSTED_KNOWLEDGE_BACKEND_IMAGE=registry.example.com/trustedknowledge/backend:v1.0.0
-TRUSTED_KNOWLEDGE_FRONTEND_IMAGE=registry.example.com/trustedknowledge/frontend:v1.0.0
+TRUSTED_KNOWLEDGE_BACKEND_IMAGE=ghcr.io/alfredzhao/trustedknowledge-backend:v1.0.6
+TRUSTED_KNOWLEDGE_FRONTEND_IMAGE=ghcr.io/alfredzhao/trustedknowledge-frontend:v1.0.6
 ```
+
+发布镜像时必须向前后端传入同一组构建元数据，供 OCI 标签和总览“系统信息”使用；未传入时页面会明确显示开发模式或版本未知：
+
+```bash
+VERSION=v1.0.7
+GIT_COMMIT=$(git rev-parse HEAD)
+BUILD_TIME=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+
+podman build -f backend/Dockerfile \
+  --build-arg APP_VERSION="$VERSION" \
+  --build-arg GIT_COMMIT="$GIT_COMMIT" \
+  --build-arg BUILD_TIME="$BUILD_TIME" \
+  -t "ghcr.io/alfredzhao/trustedknowledge-backend:$VERSION" \
+  -t ghcr.io/alfredzhao/trustedknowledge-backend:latest .
+
+podman build -f frontend/Dockerfile \
+  --build-arg APP_VERSION="$VERSION" \
+  --build-arg GIT_COMMIT="$GIT_COMMIT" \
+  --build-arg BUILD_TIME="$BUILD_TIME" \
+  -t "ghcr.io/alfredzhao/trustedknowledge-frontend:$VERSION" \
+  -t ghcr.io/alfredzhao/trustedknowledge-frontend:latest .
+```
+
+从 GitHub 下载源码后执行 `docker compose up -d --build` 使用的是 `compose.yml`，生成的是本机 Compose 镜像，不会自动获得 GHCR 名称，也不会自动上传。只有显式使用 `ghcr.io/...` 标签并执行 `docker push` / `podman push` 才会发布到 GHCR。
+
+离线部署时，优先使用 `podman save` / `podman load` 或 `docker save` / `docker load` 保留原 GHCR 标签；如果导入后的镜像使用了其它本地名称，可通过 `.env.docker` 中的两个镜像变量覆盖默认值。
 
 使用 Podman 启动预构建镜像：
 
@@ -127,6 +165,7 @@ Docker 环境使用等价的 `docker compose -f compose.deploy.yml ...` 命令�
 ## 相关文档
 
 - [前端功能说明](docs/frontend-overview.md)
+- [Oracle 数据库初始化与升级](scripts/database/oracle/README.md)
 - [变更日志](CHANGELOG.md)
 - [回归注意事项](docs/regression-notes.md)
 

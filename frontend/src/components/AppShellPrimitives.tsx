@@ -110,42 +110,50 @@ export function SemanticSearchField({
   value,
   placeholder,
   isActive = false,
+  disabled = false,
+  disabledMessage,
   onChange,
   onSearch,
 }: {
   value: string;
   placeholder: string;
   isActive?: boolean;
+  disabled?: boolean;
+  disabledMessage?: string | null;
   onChange: (value: string) => void;
   onSearch: () => void;
 }) {
   return (
     <Field label="近似检索" icon={<Search size={16} />}>
-      <form
-        className="flex gap-2"
-        onSubmit={(event) => {
-          event.preventDefault();
-          onSearch();
-        }}
-      >
-        <input className="control min-w-0 flex-1" value={value} onChange={(event) => onChange(event.target.value)} placeholder={placeholder} />
-        <button
-          className="shrink-0 rounded-md border border-mint-300/30 bg-mint-300/10 px-3 text-xs font-medium text-mint-200 transition hover:bg-mint-300/20 disabled:cursor-not-allowed disabled:opacity-50"
-          disabled={!value.trim() && !isActive}
-          type="submit"
+      <div>
+        <form
+          className="flex gap-2"
+          onSubmit={(event) => {
+            event.preventDefault();
+            if (!disabled) onSearch();
+          }}
         >
-          搜索
-        </button>
-      </form>
+          <input className="control min-w-0 flex-1" disabled={disabled} value={value} onChange={(event) => onChange(event.target.value)} placeholder={placeholder} />
+          <button
+            className="shrink-0 rounded-md border border-mint-300/30 bg-mint-300/10 px-3 text-xs font-medium text-mint-200 transition hover:bg-mint-300/20 disabled:cursor-not-allowed disabled:opacity-50"
+            disabled={disabled || (!value.trim() && !isActive)}
+            type="submit"
+          >
+            搜索
+          </button>
+        </form>
+        {disabled && disabledMessage ? <p className="mt-1.5 text-xs leading-5 text-amberline">{disabledMessage}</p> : null}
+      </div>
     </Field>
   );
 }
 
-export function VectorRefreshButton({ isRefreshing, onRefresh }: { isRefreshing: boolean; onRefresh: () => void }) {
+export function VectorRefreshButton({ isRefreshing, disabled = false, disabledReason, onRefresh }: { isRefreshing: boolean; disabled?: boolean; disabledReason?: string | null; onRefresh: () => void }) {
   return (
     <button
       className="flex h-8 items-center justify-center gap-1.5 rounded-md border border-mint-300/30 bg-mint-300/10 px-2.5 text-xs font-medium text-mint-200 transition hover:bg-mint-300/20 disabled:cursor-not-allowed disabled:opacity-50"
-      disabled={isRefreshing}
+      disabled={isRefreshing || disabled}
+      title={disabled ? disabledReason ?? "向量功能当前不可用" : "刷新向量"}
       type="button"
       onClick={onRefresh}
     >

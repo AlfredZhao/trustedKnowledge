@@ -1,8 +1,10 @@
-import type { ReactNode } from "react";
-import { BookOpenCheck, ChartLine, Check, ChevronRight, ClipboardCheck, FileText, RefreshCw, Search, ShieldCheck, TriangleAlert, X } from "lucide-react";
+import { useEffect, useState, type ReactNode } from "react";
+import { BookOpenCheck, ChartLine, Check, ChevronRight, ClipboardCheck, Clock3, FileText, Info, Monitor, RefreshCw, Search, Server, ShieldCheck, TimerReset, TriangleAlert, X } from "lucide-react";
 
+import { fetchSystemInfo } from "../api/system";
+import { frontendBuildInfo } from "../buildInfo";
 import { MetricTile, LoadingStack } from "../components/AppShellPrimitives";
-import type { AppView, EnglishMaterialItem, KnowledgeItem, LlmUsageSample, TodoItem } from "../types";
+import type { AppView, EnglishMaterialItem, KnowledgeItem, LlmUsageSample, SystemInfo, TodoItem } from "../types";
 import { clampPercent, formatAmount, formatDate, formatDateTime } from "../utils/appUtils";
 
 type OverviewData = {
@@ -77,6 +79,8 @@ export default function OverviewDashboard({
   selectedSearchCategories,
   isSearchLoading,
   searchError,
+  semanticSearchEnabled,
+  semanticSearchMessage,
   onSearchQueryChange,
   onSearchModeChange,
   onSearchCategoryToggle,
@@ -104,12 +108,18 @@ export default function OverviewDashboard({
   selectedSearchCategories: AppView[];
   isSearchLoading: boolean;
   searchError: string | null;
+  semanticSearchEnabled: boolean;
+  semanticSearchMessage: string | null;
   onSearchQueryChange: (query: string) => void;
   onSearchModeChange: (mode: "keyword" | "semantic") => void;
   onSearchCategoryToggle: (view: AppView) => void;
   onSetSearchCategories: (selectAll: boolean) => void;
   onOpenSearchResult: (view: AppView) => void;
 }) {
+  const [isSystemInfoOpen, setIsSystemInfoOpen] = useState(false);
+  const [systemInfo, setSystemInfo] = useState<SystemInfo | null>(null);
+  const [systemInfoError, setSystemInfoError] = useState<string | null>(null);
+  const [isSystemInfoLoading, setIsSystemInfoLoading] = useState(false);
   const latestUsage = canViewUsage && data.usageItems.length > 0 ? data.usageItems[data.usageItems.length - 1] : null;
   const remainingPercent = latestUsage ? clampPercent((latestUsage.remaining_budget / latestUsage.total_budget) * 100) : 0;
   const recentEnglish = data.recentEnglishMaterials;
@@ -121,6 +131,29 @@ export default function OverviewDashboard({
     recentEnglish.length > 0 ||
     data.knowledgeTotal > 0 ||
     data.englishMaterialTotal > 0;
+
+  useEffect(() => {
+    if (!isSystemInfoOpen) return;
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setIsSystemInfoOpen(false);
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [isSystemInfoOpen]);
+
+  const openSystemInfo = async () => {
+    setIsSystemInfoOpen(true);
+    setIsSystemInfoLoading(true);
+    setSystemInfo(null);
+    setSystemInfoError(null);
+    try {
+      setSystemInfo(await fetchSystemInfo());
+    } catch (error) {
+      setSystemInfoError(error instanceof Error ? error.message : "无法读取后端系统信息");
+    } finally {
+      setIsSystemInfoLoading(false);
+    }
+  };
 
   if (isLoading) {
     return (
@@ -184,14 +217,23 @@ export default function OverviewDashboard({
             ) : null}
           </div>
         </div>
-        <div className="flex items-center justify-end gap-3">
+        <div className="flex w-full flex-wrap items-center justify-end gap-2 lg:w-auto">
           {canViewUsage ? (
             <div className="hidden lg:block">
               <LlmBatteryIndicator remainingPercent={remainingPercent} hasUsage={Boolean(latestUsage)} onClick={() => onOpenView("usage")} />
             </div>
           ) : null}
           <button
-            className="flex h-10 w-full items-center justify-center gap-2 rounded-lg border border-white/10 bg-white/[0.035] px-3 text-sm text-slate-300 transition hover:border-mint-300/30 hover:bg-white/[0.055] hover:text-mint-300 disabled:cursor-not-allowed disabled:opacity-60 sm:w-auto"
+            className="flex h-10 min-w-0 flex-1 items-center justify-center gap-2 rounded-lg border border-white/10 bg-white/[0.035] px-3 text-sm text-slate-300 transition hover:border-mint-300/30 hover:bg-white/[0.055] hover:text-mint-300 sm:flex-none"
+            type="button"
+            aria-haspopup="dialog"
+            onClick={openSystemInfo}
+          >
+            <Info size={16} />
+            <span className="truncate">{formatVersionLabel(frontendBuildInfo.version)}</span>
+          </button>
+          <button
+            className="flex h-10 min-w-0 flex-1 items-center justify-center gap-2 rounded-lg border border-white/10 bg-white/[0.035] px-3 text-sm text-slate-300 transition hover:border-mint-300/30 hover:bg-white/[0.055] hover:text-mint-300 disabled:cursor-not-allowed disabled:opacity-60 sm:flex-none"
             type="button"
             disabled={isRefreshing}
             onClick={onRefresh}
@@ -219,14 +261,17 @@ export default function OverviewDashboard({
               关键字
             </button>
             <button
-              className={`rounded-md px-2.5 py-1.5 transition ${searchMode === "semantic" ? "bg-mint-300/15 text-mint-200" : "text-slate-500 hover:text-slate-300"}`}
+              className={`rounded-md px-2.5 py-1.5 transition disabled:cursor-not-allowed disabled:opacity-40 ${searchMode === "semantic" ? "bg-mint-300/15 text-mint-200" : "text-slate-500 hover:text-slate-300"}`}
               type="button"
               onClick={() => onSearchModeChange("semantic")}
+              disabled={!semanticSearchEnabled}
+              title={!semanticSearchEnabled ? semanticSearchMessage ?? "请先配置 BGE_BASE" : undefined}
             >
               近似检索
             </button>
           </div>
         </div>
+        {!semanticSearchEnabled && semanticSearchMessage ? <p className="mb-3 rounded-md border border-amberline/20 bg-amberline/8 px-3 py-2 text-xs leading-5 text-amberline">{semanticSearchMessage}</p> : null}
         <p className="mb-3 text-xs leading-5 text-slate-500">
           {searchMode === "keyword"
             ? "仅搜索所选分类中的可访问内容，不沿用各模块的状态、日期或分类筛选。"
@@ -481,8 +526,187 @@ export default function OverviewDashboard({
           <OverviewEmpty icon={<FileText size={28} />} title="暂无 English 素材" />
         )}
       </section>
+
+      {isSystemInfoOpen ? (
+        <SystemInfoDialog
+          backendInfo={systemInfo}
+          error={systemInfoError}
+          isLoading={isSystemInfoLoading}
+          onClose={() => setIsSystemInfoOpen(false)}
+          onRetry={openSystemInfo}
+        />
+      ) : null}
     </div>
   );
+}
+
+function SystemInfoDialog({
+  backendInfo,
+  error,
+  isLoading,
+  onClose,
+  onRetry,
+}: {
+  backendInfo: SystemInfo | null;
+  error: string | null;
+  isLoading: boolean;
+  onClose: () => void;
+  onRetry: () => void;
+}) {
+  const versionsComparable = backendInfo ? isReleaseVersion(frontendBuildInfo.version) && isReleaseVersion(backendInfo.version) : false;
+  const versionsMatch = versionsComparable && frontendBuildInfo.version === backendInfo?.version;
+  const statusLabel = versionsComparable ? (versionsMatch ? "前后端版本一致" : "前后端版本不一致") : "版本信息未完整注入";
+  const statusTone = versionsComparable
+    ? versionsMatch
+      ? "border-mint-300/30 bg-mint-300/10 text-mint-200"
+      : "border-amberline/30 bg-amberline/10 text-amber-100"
+    : "border-white/10 bg-white/[0.035] text-slate-400";
+
+  return (
+    <div
+      className="fixed inset-0 z-[70] flex items-end bg-black/62 px-0 backdrop-blur-sm sm:items-center sm:justify-center sm:px-4"
+      role="presentation"
+      onMouseDown={(event) => {
+        if (event.target === event.currentTarget) onClose();
+      }}
+    >
+      <section
+        aria-label="系统信息"
+        aria-modal="true"
+        className="flex max-h-[100dvh] w-full max-w-2xl flex-col overflow-hidden rounded-t-lg border border-mint-300/20 bg-ink-900 shadow-soft-glow sm:max-h-[88vh] sm:rounded-lg"
+        role="dialog"
+      >
+        <div className="flex items-start justify-between gap-4 border-b border-white/10 p-4 sm:p-5">
+          <div className="min-w-0">
+            <div className="mb-2 flex items-center gap-2 text-sm text-mint-300">
+              <Info size={17} />
+              System Information
+            </div>
+            <h2 className="text-xl font-semibold text-slate-50">系统信息</h2>
+            <p className="mt-1 text-sm leading-6 text-slate-500">用于确认当前浏览器前端与后端服务的实际构建版本。</p>
+          </div>
+          <button
+            className="grid h-10 w-10 shrink-0 place-items-center rounded-lg border border-white/10 bg-white/[0.035] text-slate-300 transition hover:border-mint-300/30 hover:text-mint-300"
+            type="button"
+            aria-label="关闭系统信息"
+            onClick={onClose}
+          >
+            <X size={17} />
+          </button>
+        </div>
+
+        <div className="min-h-0 flex-1 overflow-y-auto p-4 sm:p-5">
+          <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-white/10 bg-white/[0.025] p-4">
+            <div>
+              <div className="text-xs text-slate-500">当前软件版本</div>
+              <div className="mt-1 text-2xl font-semibold text-slate-50">{formatVersionLabel(frontendBuildInfo.version)}</div>
+            </div>
+            <span className={`rounded-md border px-2.5 py-1.5 text-xs font-medium ${statusTone}`}>{statusLabel}</span>
+          </div>
+
+          {error ? (
+            <div className="mb-4 rounded-lg border border-amberline/25 bg-amberline/10 p-3 text-sm leading-6 text-amber-100/80">
+              <div>{error}</div>
+              <button className="mt-2 text-xs font-medium text-amber-100 underline underline-offset-4" type="button" onClick={onRetry}>重新读取</button>
+            </div>
+          ) : null}
+
+          <div className="grid gap-4 md:grid-cols-2">
+            <SystemInfoCard
+              icon={<Monitor size={17} />}
+              title="前端构建"
+              rows={[
+                ["版本", formatVersionLabel(frontendBuildInfo.version)],
+                ["Git Commit", shortCommit(frontendBuildInfo.gitCommit)],
+                ["构建时间", formatBuildTime(frontendBuildInfo.buildTime)],
+                ["部署模式", formatDeploymentMode(frontendBuildInfo.deploymentMode)],
+              ]}
+            />
+            <SystemInfoCard
+              icon={<Server size={17} />}
+              title="后端服务"
+              loading={isLoading}
+              rows={backendInfo ? [
+                ["版本", formatVersionLabel(backendInfo.version)],
+                ["Git Commit", shortCommit(backendInfo.git_commit)],
+                ["构建时间", formatBuildTime(backendInfo.build_time)],
+                ["部署模式", formatDeploymentMode(backendInfo.deployment_mode)],
+              ] : []}
+            />
+          </div>
+
+          {backendInfo ? (
+            <div className="mt-4 grid gap-3 rounded-lg border border-white/10 bg-white/[0.025] p-4 sm:grid-cols-2">
+              <SystemInfoMetric icon={<Clock3 size={16} />} label="后端启动时间" value={formatBuildTime(backendInfo.started_at)} />
+              <SystemInfoMetric icon={<TimerReset size={16} />} label="本次运行时长" value={formatUptime(backendInfo.uptime_seconds)} />
+            </div>
+          ) : null}
+        </div>
+      </section>
+    </div>
+  );
+}
+
+function SystemInfoCard({ icon, title, rows, loading = false }: { icon: ReactNode; title: string; rows: string[][]; loading?: boolean }) {
+  return (
+    <section className="rounded-lg border border-white/10 bg-white/[0.025] p-4">
+      <div className="mb-3 flex items-center gap-2 text-sm font-medium text-mint-300">{icon}{title}</div>
+      {loading && rows.length === 0 ? <div className="text-sm text-slate-500">正在读取…</div> : rows.length > 0 ? (
+        <dl className="space-y-2.5">
+          {rows.map(([label, value]) => (
+            <div key={label} className="grid grid-cols-[88px_minmax(0,1fr)] gap-3 text-sm">
+              <dt className="text-slate-500">{label}</dt>
+              <dd className="min-w-0 break-all text-slate-200">{value}</dd>
+            </div>
+          ))}
+        </dl>
+      ) : <div className="text-sm text-slate-500">暂无可用信息</div>}
+    </section>
+  );
+}
+
+function SystemInfoMetric({ icon, label, value }: { icon: ReactNode; label: string; value: string }) {
+  return <div className="flex min-w-0 items-start gap-2.5"><span className="mt-0.5 text-mint-300">{icon}</span><div className="min-w-0"><div className="text-xs text-slate-500">{label}</div><div className="mt-1 break-all text-sm text-slate-200">{value}</div></div></div>;
+}
+
+function isReleaseVersion(value: string): boolean {
+  return /^v?\d+\.\d+\.\d+(?:[-+][A-Za-z0-9.-]+)?$/.test(value.trim());
+}
+
+function formatVersionLabel(value: string): string {
+  const normalized = value.trim();
+  if (!normalized || normalized === "unknown") return "版本未知";
+  if (normalized === "development") return "开发模式";
+  return normalized.startsWith("v") ? normalized : `v${normalized}`;
+}
+
+function shortCommit(value: string): string {
+  const normalized = value.trim();
+  return !normalized || normalized === "unknown" ? "未知" : normalized.slice(0, 12);
+}
+
+function formatBuildTime(value: string): string {
+  const normalized = value.trim();
+  if (!normalized || normalized === "unknown") return "未知";
+  const parsed = new Date(normalized);
+  return Number.isNaN(parsed.getTime()) ? normalized : parsed.toLocaleString("zh-CN", { hour12: false });
+}
+
+function formatDeploymentMode(value: string): string {
+  if (value === "container") return "Container";
+  if (value === "development") return "Development";
+  if (value === "production") return "Production";
+  return value || "未知";
+}
+
+function formatUptime(seconds: number): string {
+  const total = Math.max(0, Math.floor(seconds));
+  const days = Math.floor(total / 86400);
+  const hours = Math.floor((total % 86400) / 3600);
+  const minutes = Math.floor((total % 3600) / 60);
+  if (days > 0) return `${days} 天 ${hours} 小时`;
+  if (hours > 0) return `${hours} 小时 ${minutes} 分钟`;
+  return `${minutes} 分钟`;
 }
 
 function LlmBatteryIndicator({

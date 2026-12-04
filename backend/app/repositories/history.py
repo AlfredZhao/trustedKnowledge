@@ -2,6 +2,7 @@ from datetime import date
 from typing import Any
 
 from app.db.oracle import acquire_connection
+from app.db.capabilities import require_embedding_model
 from app.repositories.users import AuthContext, append_requested_username_clause
 
 
@@ -135,6 +136,8 @@ async def list_history(
     sort_direction = "asc" if sort_dir == "asc" else "desc"
 
     async with acquire_connection() as connection:
+        if semantic_query:
+            await require_embedding_model(connection)
         clauses = where_sql.removeprefix(" where ").split(" and ") if where_sql else []
         await append_requested_username_clause(
             connection,
@@ -251,8 +254,9 @@ async def list_history(
 
 async def refresh_history_vectors() -> None:
     async with acquire_connection() as connection:
+        await require_embedding_model(connection)
         cursor = connection.cursor()
-        await cursor.execute("begin pkg_ai_assistant.refresh_history_vectors; end;")
+        await cursor.execute("begin tk_vector_maintenance.refresh_history_vectors; end;")
         await connection.commit()
 
 

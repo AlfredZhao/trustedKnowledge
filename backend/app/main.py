@@ -28,12 +28,15 @@ from app.api.usage import router as usage_router
 from app.api.users import router as users_router
 from app.core.config import settings
 from app.db.oracle import acquire_connection, close_pool, init_pool
+from app.db.schema import verify_database_schema
 from app.repositories.users import ensure_user_schema
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     await init_pool()
+    if settings.require_database_schema_version:
+        await verify_database_schema()
     await ensure_user_schema()
     try:
         yield
@@ -43,7 +46,7 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(
     title="Trusted Knowledge API",
-    version="0.1.0",
+    version=settings.app_version,
     description="Async FastAPI backend for Oracle-backed trusted knowledge capture.",
     lifespan=lifespan,
 )

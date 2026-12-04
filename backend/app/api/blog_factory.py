@@ -12,6 +12,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 
 from app.api.errors import oracle_http_exception
 from app.core.security import require_admin_user, require_current_user
+from app.db.capabilities import MissingEmbeddingModelError
 from app.repositories.blog_factory import (
     BlogFactoryItemNotPendingError,
     create_blog_factory_item,
@@ -384,6 +385,8 @@ async def get_blog_factory_items(
             sort_dir=sort_dir,
             auth_context=auth_context,
         )
+    except MissingEmbeddingModelError as exc:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc
     except oracledb.Error as exc:
         raise oracle_http_exception(exc, "Oracle rejected the blog factory query") from exc
 
@@ -394,6 +397,8 @@ async def get_blog_factory_items(
 async def post_refresh_blog_factory_vectors(_: AuthContext = Depends(require_admin_user)) -> None:
     try:
         await refresh_blog_factory_vectors()
+    except MissingEmbeddingModelError as exc:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc
     except oracledb.Error as exc:
         raise oracle_http_exception(exc, "Oracle rejected the Blog Factory vectors refresh") from exc
 

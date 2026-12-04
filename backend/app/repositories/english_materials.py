@@ -4,6 +4,7 @@ from typing import Any
 import oracledb
 
 from app.db.oracle import acquire_connection
+from app.db.capabilities import require_embedding_model
 from app.repositories.users import (
     AuthContext,
     append_requested_username_clause,
@@ -133,6 +134,8 @@ async def list_english_materials(
     sort_direction = "asc" if sort_dir == "asc" else "desc"
 
     async with acquire_connection() as connection:
+        if semantic_query:
+            await require_embedding_model(connection)
         clauses, params = _build_filters(q, semantic_query, category, flag, v_needs_update, auth_context)
         await append_requested_username_clause(
             connection,
@@ -181,8 +184,9 @@ async def list_english_materials(
 
 async def refresh_english_vectors() -> None:
     async with acquire_connection() as connection:
+        await require_embedding_model(connection)
         cursor = connection.cursor()
-        await cursor.execute("begin pkg_ai_assistant.refresh_english_vectors; end;")
+        await cursor.execute("begin tk_vector_maintenance.refresh_english_vectors; end;")
         await connection.commit()
 
 
