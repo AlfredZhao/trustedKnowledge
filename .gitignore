@@ -28,3 +28,6 @@ __pycache__/
 .office-export-venv/
 output/office-template-validation*/
 output/
+
+# Packages Backup
+*.tgz

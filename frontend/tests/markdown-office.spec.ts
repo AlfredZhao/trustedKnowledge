@@ -159,6 +159,101 @@ test("a source above the former 12 MB limit can now reach export", async ({ page
   expect(state.requests[0].source.assets.reduce((sum: number, asset: OfficeAsset) => sum + asset.data.length, 0)).toBe(16_000_000);
 });
 
+test("AIBS list cards choose metrics, comparisons, code and illustrated steps", async ({ page, context }, testInfo) => {
+  await routeApp(context, { requests: [], downloads: 0, external: [], real: true });
+  const illustration = await page.evaluate(() => {
+    const canvas = document.createElement("canvas");
+    canvas.width = 960; canvas.height = 540;
+    const c = canvas.getContext("2d")!;
+    c.fillStyle = "#e9f1ef"; c.fillRect(0, 0, 960, 540);
+    c.fillStyle = "#315750"; c.font = "bold 36px sans-serif";
+    c.fillText("订单处理   /   今日进度", 54, 72);
+    ["接收订单", "完成分拣", "确认出库"].forEach((label, i) => {
+      const y = 110 + 128 * i;
+      c.fillStyle = "#ffffff"; c.fillRect(50, y, 860, 110);
+      c.fillStyle = "#315750"; c.fillText(label, 80, y + 66);
+      c.fillRect(290, y + 44, 500 - i * 120, 26);
+    });
+    return canvas.toDataURL().split(",")[1];
+  });
+  await page.route("**/api/media/*/content", route => route.fulfill({ contentType: "image/png", body: Buffer.from(illustration, "base64") }));
+  await openOffice(page, [
+    "# 订单处理示例", "## 运行指标", "- 准时率：98%\n- 平均耗时：12 分钟\n- 日订单量：2,400 条",
+    "结论：大部分订单已在约定时间内完成。",
+    "## 两种处理方式", "- **批量处理** 每天定时汇总，适合常规订单。\n- **实时处理** 收到订单后立即分拣，适合加急订单。",
+    "## 今日订单查询", "```sql\nSELECT order_id, status\nFROM orders\nWHERE created_at >= TRUNC(SYSDATE);\n```",
+    "说明：仅返回今天零点以来创建的订单编号和当前状态。",
+    "## 订单处理流程", "1. 接单：核对配送信息。\n2. 分拣：扫描商品条码。\n3. 出库：登记物流单号。",
+    "## 操作演示", "1. **接收订单** 核对配送信息。\n2. **完成分拣** 扫描商品条码。\n3. **确认出库** 登记物流单号。",
+    "![今日进度](/api/media/abcdefghijklmnopqrstuvwx12345678/content)",
+  ].join("\n\n"));
+  const canvas = page.locator(".office-canvas");
+  await expect(canvas).toBeVisible({ timeout: 15000 });
+  for (const width of [1440, 390]) {
+    await page.setViewportSize({ width, height: 844 });
+    await page.evaluate(theme => { document.documentElement.dataset.theme = theme; }, width === 390 ? "dark" : "light");
+    for (const [i, role] of ["metric-body", "compare-body", "snippet", "step-body", "step-side"].entries()) {
+      await page.getByLabel("跳转页码").fill(String(i + 2));
+      await page.getByLabel("跳转页码").press("Enter");
+      await expect(canvas.locator(`[data-office-object$=":${role}"]`)).toHaveCount([3, 2, 1, 3, 3][i]);
+      if (i === 0) await expect(canvas.locator('[data-office-object$=":takeaway"]')).toContainText("结论");
+      if (i === 2) await expect(canvas.locator('[data-office-object$=":explanation"]')).toContainText("说明");
+      if (i === 4) await expect(canvas.getByAltText("今日进度")).toBeVisible();
+      expect(await canvas.locator(".office-canvas-text").evaluateAll(nodes =>
+        nodes.every(n => n.scrollHeight <= n.clientHeight && n.scrollWidth <= n.clientWidth))).toBeTruthy();
+      await reachable(page);
+      if (width === 1440) await canvas.screenshot({ path: testInfo.outputPath(role + ".png") });
+    }
+  }
+});
+
+test("AIBS list cards keep numbering and fit desktop and mobile", async ({ page, context }) => {
+  await routeApp(context, { requests: [], downloads: 0, external: [], real: true });
+  await openOffice(page, "# 方案\n\n## 工作计划\n\n7. 明确目标：确定交付范围与验收标准。\n8. 分工：确认每个阶段的责任人。\n9. 执行：按计划交付。\n10. 验收：核对成果。");
+  await expect(page.locator(".office-canvas")).toBeVisible({ timeout: 15000 });
+  await page.getByLabel("跳转页码").fill("2");
+  await page.getByLabel("跳转页码").press("Enter");
+  for (const width of [1440, 390]) {
+    await page.setViewportSize({ width, height: 844 });
+    await page.evaluate(dark => { document.documentElement.dataset.theme = dark ? "dark" : "light"; }, width === 390);
+    await expect(page.locator('[data-office-object$=":list-marker"]')).toHaveText(["7.", "8.", "9.", "10."]);
+    const bodies = page.locator('[data-office-object$=":step-body"]');
+    await expect(bodies).toHaveCount(4);
+    await expect(bodies.first()).toHaveCSS("background-color", "rgb(244, 241, 237)");
+    const boxes = await bodies.evaluateAll(nodes => nodes.map(n => [n.getBoundingClientRect().x, n.getBoundingClientRect().y, n.scrollHeight <= n.clientHeight && n.scrollWidth <= n.clientWidth]));
+    expect(boxes.every(b => b[2])).toBeTruthy();
+    expect(boxes[1][0]).toBeGreaterThan(boxes[0][0]);
+    expect(boxes[3][1]).toBe(boxes[0][1]);
+    await reachable(page);
+  }
+});
+
+test("AIBS list cards align claims with explanations and keep the summary", async ({ page, context }, testInfo) => {
+  await routeApp(context, { requests: [], downloads: 0, external: [], real: true });
+  await openOffice(page, `# 汇报
+
+## 01 | 场景 8 最适合展示多分支追溯，场景 1 最适合双方对照
+
+- **看追溯深度，选 O08。** 同一报废事件同时连接工序与工作中心、单片与检测设备。AutoOntology 现有问答没有一道完整覆盖这两条分支。
+- **看相同问题如何回答，选 O01 对 A05。** 两者都从报废事件追到检测设备，却找到了不同来源的检测记录。
+- **看双方能否查到同一事实，选 O02 对 A09。** 按同一条码查询，报废数量、分类和原因一致。
+
+建议把这三组作为汇报主线。缺少同题记录表示尚未验证，不代表平台做不到。
+
+---`);
+  const canvas = page.locator(".office-canvas");
+  await expect(canvas).toBeVisible({ timeout: 15000 });
+  await page.getByLabel("跳转页码").fill("2");
+  await page.getByLabel("跳转页码").press("Enter");
+  await expect(canvas.locator('[data-office-object$=":list-label"]')).toHaveCount(3);
+  await expect(canvas.locator('[data-office-object$=":takeaway"]')).toContainText("建议把这三组作为汇报主线");
+  expect(await canvas.locator(".office-canvas-text").evaluateAll(nodes =>
+    nodes.every(n => n.scrollHeight <= n.clientHeight && n.scrollWidth <= n.clientWidth))).toBeTruthy();
+  await canvas.screenshot({ path: testInfo.outputPath("list-cards.png") });
+  await page.getByRole("button", { name: "展开本页" }).click();
+  await expect(page.locator(".office-page-text p").filter({ hasText: "看追溯深度" })).toContainText("• 看追溯深度，选 O08。 同一报废事件");
+});
+
 test("AIBS export preserves mixed nested lists as separately indented editable paragraphs", async ({ page, context }) => {
   const state = { requests: [] as any[], downloads: 0, external: [] as string[] };
   await routeApp(context, state);
@@ -283,7 +378,7 @@ test("empty disabled, masked snapshot only, cancellation and recoverable errors"
   await expect(page.getByRole("button", { name: "取消处理" })).toBeVisible();
   await expect(page.getByRole("button", { name: "幻灯片全屏", exact: true })).toBeDisabled();
   await page.getByRole("button", { name: "取消处理" }).click();
-  await expect(page.getByRole("status")).toContainText("取消");
+  await expect(page.getByRole("dialog").getByRole("status")).toContainText("取消");
   await page.getByRole("button", { name: "重新预览" }).click();
   await expect(page.getByRole("alert")).toContainText("表格过宽");
   await expect(page.getByRole("button", { name: "幻灯片全屏", exact: true })).toBeDisabled();

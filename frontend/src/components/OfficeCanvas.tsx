@@ -10,7 +10,19 @@ export function OfficeRuns({ runs }: { runs: OfficeRun[] }) {
 }
 
 export function OfficePageText({ page, assets }: { page: OfficePage; assets: OfficeAsset[] }) {
-  return <div className="office-page-text">{page.elements.map(item => item.kind === "text"
+  // The slide splits cards into editable shapes; the reading panel needs one paragraph per item.
+  const paragraphs: OfficeElement[] = [];
+  for (const item of page.elements) {
+    if (item.name.endsWith(":accent")) continue;
+    const previous = paragraphs[paragraphs.length - 1];
+    if (previous?.name.endsWith(":list-marker") && previous.block === item.block) {
+      previous.bold = false;
+      previous.runs = [...(previous.runs || []), ...(item.runs || [])];
+    } else {
+      paragraphs.push({ ...item });
+    }
+  }
+  return <div className="office-page-text">{paragraphs.map(item => item.kind === "text"
     ? <p key={item.name} style={{ whiteSpace: "pre-wrap", fontWeight: item.bold ? "bold" : undefined }}><OfficeRuns runs={item.runs || []} /></p>
     : item.kind === "image" ? <img key={item.name} src={`data:image/png;base64,${assets.find(asset => asset.id === item.asset)?.data || ""}`} alt={assets.find(asset => asset.id === item.asset)?.alt || ""} />
     : item.kind === "table" ? <div key={item.name} className="office-table-scroll"><table><tbody>{item.rows?.map((row, i) => <tr key={i}>{row.map((cell, j) => <td key={j}><OfficeRuns runs={cell} /></td>)}</tr>)}</tbody></table></div>

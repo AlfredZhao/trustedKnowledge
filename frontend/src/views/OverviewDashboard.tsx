@@ -602,6 +602,14 @@ function SystemInfoDialog({
               <div className="mt-1 text-2xl font-semibold text-slate-50">{formatVersionLabel(frontendBuildInfo.version)}</div>
             </div>
             <span className={`rounded-md border px-2.5 py-1.5 text-xs font-medium ${statusTone}`}>{statusLabel}</span>
+            <a
+              className="text-sm font-medium text-mint-300 underline underline-offset-4"
+              href="https://github.com/AlfredZhao/trustedKnowledge/releases?q=tk-v"
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              下载 tk 命令行工具（GitHub Releases）
+            </a>
           </div>
 
           {error ? (

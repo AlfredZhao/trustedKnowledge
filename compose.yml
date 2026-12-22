@@ -15,6 +15,8 @@ services:
     volumes:
       - backend_data:/app/backend/data
       - app_logs:/app/logs
+      - tk_config:/app/tk-config
+      - "${TK_IMPORT_DIR:-tk_import}:/import:ro"
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8022/health', timeout=3)"]
       interval: 15s
@@ -42,3 +44,5 @@ services:
 volumes:
   backend_data:
   app_logs:
+  tk_config:
+  tk_import:

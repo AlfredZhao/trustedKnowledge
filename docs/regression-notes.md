@@ -3,6 +3,14 @@
 This file records bugs that were easy to reintroduce, especially when the fix depends on a non-obvious ordering, database driver behavior, or cross-module contract.
 Use it as a checklist before changing nearby code.
 
+## 新环境保存模型配置不能依赖旧版配置表
+
+- **Symptom**：在管理界面首次保存执行模型时报 `Oracle rejected the LLM config update`，错误包含 `ORA-06550` 和 `ORA-00942: table or view does not exist`。
+- **Trigger**：目标 Schema 已通过当前安装器创建 `AI_LLM_MODEL_CONFIGS`，但作为全新环境不存在旧版单模型表 `AI_LLM_CONFIGS`。
+- **Root cause**：`ensure_llm_config_table()` 的匿名 PL/SQL 块使用静态 SQL 引用可选旧表；Oracle 在编译匿名块时就解析表名，因此缺表错误发生在块内异常处理器生效之前。
+- **Safe pattern**：兼容迁移引用可选旧对象前，必须先通过数据字典确认对象存在；旧对象不存在时直接跳过，不能依赖同一静态 PL/SQL 块捕获 `ORA-00942`。当前模型配置表仍应由 `scripts/database/oracle/install.sql` 管理。
+- **Guardrail**：`backend/tests/test_llm_model_configs.py` 分别模拟旧表不存在和存在，验证新环境不会执行兼容 `MERGE`，旧环境仍只执行一次导入。
+
 ## How to Add an Entry
 
 When fixing a bug with meaningful regression risk, add a short entry with:

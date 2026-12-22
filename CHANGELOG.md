@@ -9,6 +9,23 @@ The format follows the common GitHub changelog convention inspired by
 
 ## 本次版本更新
 
+### [Unreleased]
+
+#### Added / 新增
+
+- AIBS 预览与 PPTX 根据 Markdown 结构自动选择指标卡、左右对比、横向流程、步骤配图、代码与说明双栏和结论强调条，无需额外标记。
+
+- 新增本地知识导入工具 `scripts/tk.py`，支持登录、批量导入 Markdown 和文本文件、预览、按用户去重及更新前检查远端冲突。
+- 后端镜像内置 `tk`，Compose 支持只读导入目录和独立配置卷；新增服务地址配置、Windows 文件锁、多平台单文件构建与发布流程，以及总览系统信息中的下载入口。
+
+#### Changed / 变更
+
+- AIBS 预览和 PPTX 将普通列表排成浅色卡片，支持加粗观点与说明左右对照、短项并排和长项通栏，保留原编号与可编辑文字。
+
+#### Fixed / 修复
+
+- 修复全新 Oracle Schema 不存在旧版 `AI_LLM_CONFIGS` 表时，首次保存模型配置因兼容迁移 PL/SQL 在编译阶段触发 `ORA-00942` 而失败的问题；后端现在只在确认旧表存在后执行一次兼容导入。
+
 ### [1.0.7] - 2026-12-04
 
 #### Added / 新增

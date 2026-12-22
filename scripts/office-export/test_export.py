@@ -25,6 +25,69 @@ class LayoutTests(unittest.TestCase):
         self.profile = load_template_profile()
         self.metrics = DeterministicMetrics()
 
+    def test_auto_layout_preserves_source_order_and_manual_breaks(self):
+        def items(tag, texts):
+            return [{'type': 'paragraph', 'id': f'{tag}{i}', 'list': tag,
+                     'prefix': f'{i}. ' if tag == 'ol' else '• ', 'runs': [{'text': t}]}
+                    for i, t in enumerate(texts, 7)]
+        blocks = [
+            *items('ul', ['准时率：98%', '耗时：12 分钟']),
+            {'type': 'paragraph', 'id': 'tip', 'runs': [{'text': '建议：优先检查数据。'}]},
+            {'type': 'break', 'id': 'split'},
+            *items('ol', ['准备', '执行', '检查']),
+            {'type': 'break', 'id': 'again'},
+            {'type': 'code', 'id': 'code', 'text': 'SELECT id\n  FROM orders;\n'},
+            {'type': 'paragraph', 'id': 'explain', 'runs': [{'text': '返回订单编号。'}]},
+        ]
+        source = {'blocks': blocks, 'assets': []}
+        pages = Planner(source, self.profile, self.metrics).build()
+        self.assertEqual(len(pages), 3)
+        for page, roles in zip(pages, [('metric-body', 'takeaway'), ('step-body',), ('snippet', 'explanation')]):
+            self.assertTrue(set(roles) <= {e['name'].split(':')[-1] for e in page['elements']})
+        with tempfile.TemporaryDirectory() as tmp:
+            write_pptx(source, self.profile, pages, Path(tmp))
+            slides = Presentation(Path(tmp) / 'aibs-markdown-proof.pptx').slides
+            actual = ''.join(s.text.replace('\v', '\n') for slide in slides for s in slide.shapes
+                             if s.has_text_frame and s.name.startswith('tk:') and not s.name.startswith(('tk:context:', 'tk:footer')))
+            expected = ''.join(b.get('prefix', '') + b.get('text', text_of(b.get('runs', []))) for b in blocks)
+            self.assertEqual(actual, expected)
+
+    def test_auto_layout_rejects_nested_steps_oversize_code_and_mixed_metrics(self):
+        for nested, texts in [(False, ['响应：12ms', '备注：未验证', '成本：1元']),
+                              (True, ['准备', '子任务', '完成'])]:
+            blocks = [{'type': 'paragraph', 'id': str(i), 'list': 'ol' if nested else 'ul',
+                       'prefix': f'{i}. ' if nested else '• ', 'listLevel': int(nested and i == 2),
+                       'runs': [{'text': t}]} for i, t in enumerate(texts, 1)]
+            blocks.extend([{'type': 'code', 'id': 'code', 'text': 'x' * 180},
+                           {'type': 'paragraph', 'id': 'note', 'runs': [{'text': '普通段落。'}]}])
+            pages = Planner({'blocks': blocks, 'assets': []}, self.profile, self.metrics).build()
+            roles = {e['name'].split(':')[-1] for p in pages for e in p['elements']}
+            self.assertFalse(roles & {'step-body', 'metric-body', 'takeaway', 'snippet'})
+            if nested:
+                self.assertNotIn('list-marker', roles)
+
+    def test_list_card_rows_preserve_editable_source_across_pages(self):
+        blocks = [{'type': 'paragraph', 'list': 'ol', 'prefix': f'{i}. ', 'id': str(i),
+                   'runs': [{'text': '选择场景。', 'bold': True}, {'text': '追溯说明' * 10}]}
+                  for i in range(7, 16)]
+        source = {'blocks': blocks, 'assets': []}
+        pages = Planner(source, self.profile, self.metrics).build()
+        self.assertGreater(len(pages), 1)
+        with tempfile.TemporaryDirectory() as tmp:
+            write_pptx(source, self.profile, pages, Path(tmp))
+            slides = Presentation(Path(tmp) / 'aibs-markdown-proof.pptx').slides
+            actual = []
+            for slide in slides:
+                cards = [s for s in slide.shapes if ':list-' in s.name]
+                self.assertEqual(len(cards) % 3, 0)
+                for i in range(0, len(cards), 3):
+                    marker, label, body = cards[i:i+3]
+                    self.assertEqual(marker.top, body.top)
+                    self.assertTrue(label.text_frame.paragraphs[0].runs[0].font.bold)
+                    self.assertLessEqual(body.top + body.height, 6.65 * 914400)
+                    actual.append(marker.text + label.text + body.text)
+            self.assertEqual(actual, [b['prefix'] + text_of(b['runs']) for b in blocks])
+
     def test_slice_runs_preserves_styles_links_and_unicode(self):
         runs = [{'text': '中文😀', 'bold': True}, {'text': 'foo_bar', 'href': 'https://example.com'}]
         parts = [slice_runs(runs, i, i + 2) for i in range(0, len(text_of(runs)), 2)]

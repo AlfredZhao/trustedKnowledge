@@ -1,0 +1,56 @@
+name: tk CLI
+on:
+  workflow_dispatch:
+  push:
+    tags: ['tk-v*']
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-22.04, ubuntu-24.04-arm, macos-15, macos-15-intel, windows-2022]
+    runs-on: ${{ matrix.runner }}
+    env:
+      PYTHONUTF8: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m unittest scripts.test_tk -v
+      - run: python -m pip install pyinstaller==6.16.0
+      - run: python scripts/build_tk.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tk-${{ matrix.runner }}
+          path: output/tk/*
+          if-no-files-found: error
+
+  release:
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/tk-v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Verify all five platforms and publish CLI assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        working-directory: dist
+        run: |
+          for target in linux-amd64 linux-arm64 darwin-amd64 darwin-arm64 windows-amd64.exe; do
+            sha256sum --check "tk-$target.sha256"
+          done
+          gh release create "$GITHUB_REF_NAME" tk-* --repo "$GITHUB_REPOSITORY" \
+            --verify-tag --latest=false --title "tk $GITHUB_REF_NAME" \
+            --notes "Standalone tk CLI. On Linux and macOS, chmod +x the downloaded executable. Run tk config before login."

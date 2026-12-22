@@ -10,6 +10,8 @@
 AI 编程 → 可信知识归档
 ```
 
+无需打开页面即可导入本地笔记：`tk login` 后运行 `tk import ~/notes/example.md`。可用独立可执行文件、后端容器内置的 tk 或 Python 源码。详见[命令行导入指南](docs/cli-import.md)。
+
 ## 功能概览
 
 - **知识与内容**：录入可信知识、Markdown 图片、知识/待办互转、AI 加工、博客稿件编辑与 MetaWeblog 发布。
@@ -108,6 +110,8 @@ docker compose --env-file .env.docker down
 容器中的 `localhost` 指向容器自身。如果 Oracle 位于其他服务器，应填写实际可访问的主机名或 IP；如果 Oracle 位于 Docker 宿主机，可将 DSN 主机写成 `host.docker.internal`，Compose 已为 Linux 配置 `host-gateway` 映射。
 
 基础镜像默认关闭网页 Codex 和网页重启功能。Codex CLI、宿主机服务脚本及 Git 凭据不会被打包进容器。
+
+新版后端镜像自带 `tk`。在 `.env.docker` 指定 `TK_IMPORT_DIR=/宿主机笔记目录` 后重建容器，该目录只读挂载到 `/import`；未设置时使用空命名卷。执行 `docker compose --env-file .env.docker exec backend tk --help` 检查。登录凭证和导入索引保存在独立的 `tk_config` 卷中。
 
 ### 预构建镜像部署（Docker / Podman）
 

@@ -98,6 +98,23 @@ class Metrics:
         return result
 
 
+TAKEAWAY = re.compile(r'^\s*(?:(?:核心结论|结论|总结|建议|要点|提示|注意事项|关键发现|Takeaway|Summary)\s*[:：]|建议(?:把|将|优先|采用))', re.I)
+MEASURE = re.compile(r'[^:：\n]{1,14}[:：] *(?P<value>[+−-]?\d[\d,]*(?:\.\d+)? *(?:%|％|倍|×|ms|s|秒|分钟|小时|天|万|亿|元|个|次|条|GB|MB|TB|QPS|TPS)?) *', re.I)
+
+
+def plain_paragraph(block):
+    return (block['type'] == 'paragraph' and not block.get('list') and not block.get('prefix')
+            and not any('asset' in r for r in block['runs']))
+
+
+def sequential(items):
+    if not all(b.get('list') == 'ol' and not b.get('listLevel')
+               and re.fullmatch(r'\d+\. ', b.get('prefix', '')) for b in items):
+        return False
+    start = int(items[0]['prefix'][:-2])
+    return all(int(b['prefix'][:-2]) == start + i for i, b in enumerate(items))
+
+
 class Planner:
     def __init__(self, source: dict, profile: dict, metrics: Metrics):
         self.source, self.profile, self.metrics = source, profile, metrics
@@ -164,11 +181,13 @@ class Planner:
                   "bold": True, **heading})
         self.y = self.box[1]
 
-    def add(self, element: dict):
+    def add(self, element: dict, role: str = ""):
         if self.sequence >= 6000:
             raise ValueError('页面对象超过 6,000 个，请拆分文档后导出。')
         self.sequence += 1
         element["name"] = f"tk:{element.get('block') or 'context'}:{self.sequence}"
+        if role:
+            element["name"] += ":" + role
         self.page["elements"].append(element)
 
     def room(self, height: float):
@@ -234,6 +253,209 @@ class Planner:
                     self.y += line_height; self.room(line_height); x = left
         self.y += line_height + 8
 
+    def panel(self, block, role, runs, x, y, w, h, size, **style):
+        self.add({'kind': 'text', 'block': block['id'], 'runs': runs, 'size': size,
+                  'x': x, 'y': y, 'w': w, 'h': h, **style}, role)
+
+    def panel_height(self, text, width, size):
+        return len(self.metrics.lines(text, width - 36, size)) * size * 1.4 + 22
+
+    def fits_here(self, height):
+        # Specialized layouts are optional: don't push an H3 onto a page by itself.
+        return height <= self.box[3] and (self.page is None or self.y + height <= self.box[1] + self.box[3])
+
+    def takeaway(self, block):
+        if not plain_paragraph(block):
+            return False
+        text = text_of(block['runs'])
+        if not TAKEAWAY.match(text):
+            return False
+        h = self.panel_height(text, self.box[2] - 6, 19)
+        if h > 80 or not self.fits_here(h):
+            return False
+        self.room(h)
+        self.add({'kind': 'rule', 'block': None, 'x': self.box[0], 'y': self.y, 'w': 5, 'h': h}, 'accent')
+        self.panel(block, 'takeaway', block['runs'], self.box[0] + 5, self.y, self.box[2] - 5, h, 19, bold=True)
+        self.y += h + 12
+        return True
+
+    def code_explanation(self, index):
+        pair = self.source['blocks'][index:index+2]
+        if len(pair) != 2 or {b['type'] for b in pair} != {'paragraph', 'code'}:
+            return False
+        code, note = pair if pair[0]['type'] == 'code' else reversed(pair)
+        # A screenshot paired with either block takes precedence.
+        if (not plain_paragraph(note) or code.get('language') == 'mermaid'
+                or not code.get('text', '').strip() or self.text_graphic_group(index + 1)):
+            return False
+        text = text_of(note['runs'])
+        if not text.strip() or len(text) > 160 or TAKEAWAY.match(text):
+            return False
+        cw = self.box[2] * .58
+        nw = self.box[2] - cw - 16
+        size = self.profile['pptx']['code_pt']
+        if len(code['text']) > 800 or any(self.metrics.width(line, size) > cw - 36 for line in code['text'].splitlines()):
+            return False
+        h = max(112, (code['text'].count('\n') + 1) * size * 1.4 + 22, self.panel_height(text, nw, 19))
+        if h > 260 or not self.fits_here(h):
+            return False
+        self.room(h)
+        x = self.box[0]
+        for part in pair:
+            if part is code:
+                self.panel(code, 'snippet', [{'text': code['text']}], x, self.y, cw, h, size, code=True)
+                x += cw + 16
+            else:
+                self.panel(note, 'explanation', note['runs'], x, self.y, nw, h, 19)
+                x += nw + 16
+        self.y += h + 14
+        return True
+
+    def feature_row(self, items, texts, leads, marker):
+        """One horizontal row: labeled measurements, two alternatives or a numbered sequence."""
+        n = len(items)
+        if n > 5 or len({b['list'] for b in items}) != 1:
+            return False
+        metrics = [MEASURE.fullmatch(t) for t in texts]
+        labels = [re.match(r'[^:：。！？!?]{1,14}[:：] *', t) for t in texts]
+        cuts = [lead or (m.end() if m else 0) for lead, m in zip(leads, labels)]
+        if n <= 4 and all(metrics):
+            mode = 'metric'
+            cuts = [m.start('value') for m in metrics]
+        elif n == 2 and all(cuts) and all(t[k:].strip() for t, k in zip(texts, cuts)):
+            mode = 'compare'
+        elif n >= 3 and sequential(items):
+            mode = 'step'
+            if not all(cuts) or not all(t[k:].strip() for t, k in zip(texts, cuts)):
+                cuts = [0] * n
+        else:
+            return False
+        gap = 16
+        w = (self.box[2] - gap * (n - 1)) / n
+        if w - marker < 90:
+            return False
+        head_size = 20 if n <= 3 else 17
+        body_size = 19 if n <= 3 else 17
+        if mode == 'metric':
+            body_size = next((s for s in (38, 34, 30, 26) if all(
+                self.metrics.width(t[k:], s) <= w - 36 for t, k in zip(texts, cuts))), 0)
+            if not body_size:
+                return False
+        head_h = max(self.panel_height(t[:k], w - marker, head_size) for t, k in zip(texts, cuts))
+        body_h = max(80, max(self.panel_height(t[k:], w, body_size) for t, k in zip(texts, cuts)))
+        if head_h > 80 or body_h > (195 if mode == 'compare' else 130) or not self.fits_here(head_h + body_h):
+            return False
+        self.room(head_h + body_h)
+        for i, (block, text, cut) in enumerate(zip(items, texts, cuts)):
+            x = self.box[0] + i * (w + gap)
+            runs = block['runs']
+            self.panel(block, 'list-marker', [{'text': block['prefix']}], x, self.y,
+                       marker if cut else w, head_h, head_size, bold=True)
+            if cut:
+                self.panel(block, mode + '-title', slice_runs(runs, 0, cut), x + marker,
+                           self.y, w - marker, head_h, head_size, bold=True)
+            self.panel(block, mode + '-body', slice_runs(runs, cut, len(text)), x, self.y + head_h,
+                       w, body_h, body_size, bold=mode == 'metric')
+            if mode == 'step' and i < n - 1:
+                self.add({'kind': 'rule', 'block': None, 'x': x + w, 'y': self.y + head_h / 2,
+                          'w': gap, 'h': 2}, 'accent')
+        self.y += head_h + body_h + 16
+        return True
+
+    def list_cards(self, start: int):
+        """Plan a flat list before emitting anything, so complex lists can fall back intact."""
+        items = []
+        for block in self.source['blocks'][start:]:
+            if not block.get('list'):
+                break
+            if (block['type'] != 'paragraph' or block.get('listLevel') or block.get('quote')
+                    or not block.get('prefix') or any('asset' in r for r in block['runs'])):
+                return []
+            items.append(block)
+        if len(items) < 2:
+            return []
+        size = min(20, self.profile['pptx']['body_pt'])
+        marker = max(46, max(self.metrics.width(b['prefix'], size) for b in items) + 12)
+        left, top, width, height = self.box
+        if marker > 90:
+            return []
+        gap = 12
+        texts = [text_of(b['runs']) for b in items]
+        if any(not t.strip() or '\n' in t for t in texts):
+            return []
+        # Prefer parallel claim/explanation columns for lists with explicit bold leads.
+        leads = []
+        for block, text in zip(items, texts):
+            end = 0
+            for run in block['runs']:
+                if not run.get('bold'):
+                    break
+                end += len(run['text'])
+            leads.append(end if 0 < end <= 32 and text[end:].strip() else 0)
+        if self.feature_row(items, texts, leads, marker):
+            return items
+        label_width = 0
+        cols = 1
+        if all(leads) and max(map(len, texts)) >= 24:
+            size = min(size, 18)
+            label_width = width * .32
+            counts = [max(len(self.metrics.lines(t[:n], label_width - 32, size)),
+                          len(self.metrics.lines(t[n:], width - marker - label_width - 32, size)))
+                      for t, n in zip(texts, leads)]
+        else:
+            # Keep each row in reading order. Never leave an unpaired half-width card.
+            if len(items) % 2 == 0:
+                counts = [len(self.metrics.lines(t, (width - gap) / 2 - marker - 32, size)) for t in texts]
+                if max(counts) <= 3:
+                    cols = 2
+            if cols == 1:
+                counts = [len(self.metrics.lines(t, width - marker - 32, size)) for t in texts]
+        card = (width - gap * (cols - 1)) / cols
+        if max(counts) > 6:
+            return []
+        rows = [max(counts[i:i+cols]) * size * 1.4 + 20 for i in range(0, len(items), cols)]
+        total = sum(rows) + gap * (len(rows) - 1)
+        if self.page is not None and self.y > top and self.y + total > top + height:
+            # Do not strand an H3 or introductory sentence just to keep cards together.
+            if self.y + rows[0] > top + height:
+                return []
+            if total <= height and not self.section_has_subsection:
+                self.room(total)
+        for row, h in enumerate(rows):
+            self.room(h)
+            for col in range(cols):
+                index = row * cols + col
+                block, text = items[index], texts[index]
+                runs = block['runs']
+                # Highlight an existing short label, never synthesize or rewrite one.
+                label = re.match(r'[^:：。！？!?]{1,14}(?:：|: )', text)
+                if not leads[index] and label and label.end() < len(text):
+                    runs = [{**r, 'bold': True} for r in slice_runs(runs, 0, label.end())] + slice_runs(runs, label.end(), len(text))
+                x = left + col * (card + gap)
+                base = {'kind': 'text', 'block': block['id'], 'y': self.y, 'h': h, 'size': size}
+                self.add({**base, 'x': x, 'w': marker, 'bold': True,
+                          'runs': [{'text': block['prefix']}]}, 'list-marker')
+                if label_width:
+                    end = leads[index]
+                    self.add({**base, 'x': x + marker, 'w': label_width,
+                              'runs': slice_runs(runs, 0, end)}, 'list-label')
+                    runs = slice_runs(runs, end, len(text))
+                self.add({**base, 'x': x + marker + label_width,
+                          'w': card - marker - label_width, 'runs': runs}, 'list-body')
+            self.y += h + gap
+        return items
+
+    def graphic_steps(self, blocks):
+        if not 2 <= len(blocks) <= 5 or not sequential(blocks):
+            return None
+        marker = max(44, max(self.metrics.width(b['prefix'], 18) for b in blocks) + 12)
+        if marker > 90:
+            return None
+        width = self.box[2] * .38 - marker
+        heights = [self.panel_height(text_of(b['runs']), width, 18) for b in blocks]
+        total = sum(heights) + 8 * (len(blocks) - 1)
+        return (marker, heights, total) if total <= self.box[3] else None
+
     def text_graphic_group(self, start: int):
         """Return short prose or code followed by a landscape graphic for two-column layout."""
         blocks = self.source['blocks']
@@ -266,6 +488,8 @@ class Planner:
         if asset['kind'] == 'formula' or asset['width'] / asset['height'] < 1.15:
             return None
         left_width = self.box[2] * .38
+        if self.graphic_steps(text_blocks):
+            return text_blocks, graphic
         line_count = 0
         for block in text_blocks:
             size = self.profile['pptx']['code_pt'] if block['type'] == 'code' else self.profile['pptx']['body_pt']
@@ -283,9 +507,10 @@ class Planner:
         gap = 28
         left_width = self.box[2] * .38
         right_width = self.box[2] - left_width - gap
+        steps = self.graphic_steps(text_blocks)
         text_parts = []
         text_height = 0
-        for block in text_blocks:
+        for block in ([] if steps else text_blocks):
             code = block['type'] == 'code'
             size = self.profile['pptx']['code_pt'] if code else self.profile['pptx']['body_pt']
             line_height = size * 1.4
@@ -298,7 +523,7 @@ class Planner:
             height = max(1, len(lines)) * line_height + 8
             text_parts.append((block, runs, indent, height, size, code))
             text_height += height + 8
-        text_height = max(1, text_height - 8)
+        text_height = steps[2] if steps else max(1, text_height - 8)
 
         def dimensions(available):
             height = min(available, right_width / ratio)
@@ -310,6 +535,8 @@ class Planner:
         image_width, image_height = dimensions(available)
         minimum_width = self.box[2] * .45
         if max(text_height, image_height) > available or image_width < minimum_width:
+            if self.section_has_subsection and self.y > self.box[1]:
+                return False
             self.new_page()
             available = self.box[3]
             image_width, image_height = dimensions(available)
@@ -320,6 +547,14 @@ class Planner:
 
         pair_height = max(text_height, image_height)
         text_y = self.y + max(0, (pair_height - text_height) / 2)
+        if steps:
+            marker, heights, _ = steps
+            for block, h in zip(text_blocks, heights):
+                self.panel(block, 'list-marker', [{'text': block['prefix']}], self.box[0], text_y,
+                           marker, h, 18, bold=True)
+                self.panel(block, 'step-side', block['runs'], self.box[0] + marker, text_y,
+                           left_width - marker, h, 18)
+                text_y += h + 8
         for block, runs, indent, height, size, code in text_parts:
             element = {'kind': 'text', 'block': block['id'], 'x': self.box[0] + indent, 'y': text_y,
                        'w': left_width - indent, 'h': height, 'size': size, 'runs': runs}
@@ -406,8 +641,13 @@ class Planner:
                 text = block.get('text', '') if block['type'] == 'code' else block.get('prefix', '') + text_of(block['runs'])
                 text_height += len(self.metrics.lines(text, left_width - indent - 14, size)) * size * 1.4 + 16
             asset = self.assets[graphic['asset']]
+            steps = self.graphic_steps(text_blocks)
+            if steps:
+                text_height = steps[2]
             image_height = (self.box[2] - left_width - 28) * asset['height'] / asset['width']
-            return min(self.box[3], max(text_height, image_height) + 18)
+            # If a whole group cannot share a page with the H3, keep the heading
+            # with ordinary paragraphs instead of reserving an impossible height.
+            return max(text_height, image_height)
         for candidate in self.source['blocks'][index + 1:]:
             kind = candidate['type']
             if kind == 'break' or (kind == 'heading' and candidate['level'] <= 3):
@@ -459,7 +699,8 @@ class Planner:
                     self.new_page()
                 size = self.profile['pptx']['body_pt']
                 heading_height = max(1, len(self.metrics.lines(text_of(block['runs']), self.box[2] - 14, size))) * size * 1.4 + 8
-                self.room(heading_height + self.subsection_reserve(index))
+                reserve = self.subsection_reserve(index)
+                self.room(min(self.box[3], heading_height + 8 + reserve))
                 self.section_has_subsection = True
                 self.paragraph(block, [{**run, "bold": True} for run in block['runs']], size)
             elif kind in ("paragraph", "heading"):
@@ -470,7 +711,16 @@ class Planner:
                         consumed.update(item['id'] for item in paragraphs)
                         consumed.add(graphic['id'])
                         continue
+                if kind == 'paragraph' and self.takeaway(block):
+                    continue
+                if kind == 'paragraph' and self.code_explanation(index):
+                    consumed.add(self.source['blocks'][index+1]['id'])
+                    continue
                 if block.get('list') and (index == 0 or not self.source['blocks'][index - 1].get('list')):
+                    cards = self.list_cards(index)
+                    if cards:
+                        consumed.update(item['id'] for item in cards)
+                        continue
                     # Keep a short contiguous list together instead of orphaning its last item.
                     height = 0
                     for candidate in self.source['blocks'][index:]:
@@ -495,6 +745,9 @@ class Planner:
                             consumed.update(item['id'] for item in text_blocks)
                             consumed.add(graphic['id'])
                             continue
+                    if self.code_explanation(index):
+                        consumed.add(self.source['blocks'][index+1]['id'])
+                        continue
                     self.paragraph(block, [{"text": block["text"]}], self.profile["pptx"]["code_pt"], code=True)
             elif kind == "graphic":
                 next_index = index + 1
@@ -511,7 +764,30 @@ class Planner:
                 self.y += 12
             else:
                 raise ValueError(f"Unsupported block: {kind}")
+        # Balance standalone panels only after pagination. Do not shift ordinary
+        # prose, images or headings, or change which source blocks share a slide.
+        for page in self.pages:
+            body = page['elements'][1:]
+            if page['layout'] != 'content' or not body:
+                continue
+            roles = {e['name'].rsplit(':', 1)[-1] for e in body}
+            if not roles <= PANEL_COLORS.keys() | {'accent'}:
+                continue
+            bottom = max(e['y'] + e['h'] for e in body)
+            shift = max(0, self.box[1] + self.box[3] - bottom) * .42
+            for element in body:
+                element['y'] += shift
         return self.pages
+
+
+# Shape roles also identify the matching OfficeCanvas styles. Tuple: fill, ink.
+PANEL_COLORS = {
+    'list-marker': ('F9E6DF', 'C74634'), 'list-label': ('F2E9DE', None), 'list-body': ('F4F1ED', None),
+    'takeaway': ('F9E6DF', None), 'snippet': ('F4F1ED', None), 'explanation': ('E9F1EF', None),
+    'compare-title': ('F2E9DE', None), 'compare-body': ('F4F1ED', None),
+    'step-title': ('F2E9DE', None), 'step-body': ('F4F1ED', None), 'step-side': ('F4F1ED', None),
+    'metric-title': ('F2E9DE', None), 'metric-body': ('F4F1ED', 'A63726'),
+}
 
 
 def ppt_font(run, size, profile, bold=False, code=False):
@@ -591,7 +867,19 @@ def write_pptx(source, profile, pages, directory):
                         if i: runs.append({'text': '\n'})
                         runs.extend(line)
                 ppt_text(shape.text_frame, runs, element['size'], profile, bold=element.get('bold', False), code=element.get('code', False), nowrap='line_runs' in element or element.get('nowrap', False))
-                if element.get('code') or element.get('quote'):
+                role = element['name'].rsplit(':', 1)[-1]
+                if role in PANEL_COLORS:
+                    fill, ink = PANEL_COLORS[role]
+                    frame = shape.text_frame
+                    frame.margin_top = Pt(9)
+                    frame.margin_left = Pt(9 if role == 'list-marker' else 12)
+                    frame.margin_right = Pt(2 if role == 'list-marker' else 12)
+                    shape.fill.solid()
+                    shape.fill.fore_color.rgb = RGBColor.from_string(fill)
+                    if ink:
+                        for run in frame.paragraphs[0].runs:
+                            run.font.color.rgb = RGBColor.from_string(ink)
+                elif element.get('code') or element.get('quote'):
                     shape.fill.solid(); shape.fill.fore_color.rgb = RGBColor.from_string(profile['colors']['table_alternate'])
             elif element['kind'] == 'image':
                 asset = assets[element['asset']]
@@ -822,6 +1110,13 @@ def write_preview(source, profile, pages, directory):
                 extra = 'font-family:Consolas,"Noto Sans CJK SC",monospace;' if element.get('code') else ''
                 extra += 'font-weight:bold;' if element.get('bold') else ''
                 extra += 'background:#f4f1ed;' if element.get('code') or element.get('quote') else ''
+                role = element['name'].rsplit(':', 1)[-1]
+                if role in PANEL_COLORS:
+                    fill, ink = PANEL_COLORS[role]
+                    padding = '9pt 2pt 0 9pt' if role == 'list-marker' else '9pt 12pt 0'
+                    extra += f'background:#{fill};padding:{padding};'
+                    if ink:
+                        extra += f'color:#{ink};'
                 content = ''.join(f'<div style="white-space:pre;min-height:1.4em">{styled_runs(line)}</div>' for line in element['line_runs']) if 'line_runs' in element else styled_runs(element['runs'])
                 markup.append(f'<div class="item text" data-object="{element["name"]}" style="{geometry};font-size:{element["size"]}pt;line-height:1.4;{extra}">{content}</div>')
             elif kind == 'image':

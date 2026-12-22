@@ -10,6 +10,7 @@ LABEL org.opencontainers.image.source="https://github.com/AlfredZhao/trustedKnow
       org.opencontainers.image.created="${BUILD_TIME}"
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
+    TK_CONFIG_DIR=/app/tk-config \
     PYTHONUNBUFFERED=1 \
     TRUSTED_KNOWLEDGE_APP_VERSION="${APP_VERSION}" \
     TRUSTED_KNOWLEDGE_GIT_COMMIT="${GIT_COMMIT}" \
@@ -28,10 +29,13 @@ RUN pip install --no-cache-dir -r requirements.txt
 COPY backend /app/backend
 COPY frontend/template /app/frontend/template
 COPY CHANGELOG.md /app/CHANGELOG.md
+COPY scripts/tk.py /usr/local/bin/tk
 
 RUN groupadd --system --gid 10001 app \
     && useradd --system --uid 10001 --gid app --home-dir /app app \
     && mkdir -p /app/backend/data/media /app/backend/data/skills /app/logs \
+    && mkdir -m 700 /app/tk-config \
+    && chmod 755 /usr/local/bin/tk \
     && chown -R app:app /app
 
 USER app

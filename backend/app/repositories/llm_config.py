@@ -65,10 +65,18 @@ async def ensure_llm_config_table(connection: oracledb.AsyncConnection) -> None:
         end;
         """
     )
-    # The legacy table is read-only. MERGE makes repeated startup safe.
+    # Referencing a missing table in static PL/SQL fails while the block is
+    # compiled, before its exception handler can catch ORA-00942.  Check the
+    # optional legacy table first so fresh schemas can save their first model.
     await cursor.execute(
-        """
-        begin
+        "select count(*) from user_tables where table_name = :table_name",
+        {"table_name": "AI_LLM_CONFIGS"},
+    )
+    legacy_table_row = await cursor.fetchone()
+    if legacy_table_row and int(legacy_table_row[0] or 0) > 0:
+        # The legacy table is read-only. MERGE makes repeated startup safe.
+        await cursor.execute(
+            """
             merge into ai_llm_model_configs target
             using (
                 select module_key, provider_name, base_url, model_name, enabled
@@ -82,13 +90,10 @@ async def ensure_llm_config_table(connection: oracledb.AsyncConnection) -> None:
                 source.module_key, nvl(source.provider_name, 'OpenAI Compatible') || ' · ' || nvl(source.model_name, '未命名模型'),
                 nvl(source.provider_name, 'OpenAI Compatible'), nvl(source.base_url, ''), nvl(source.model_name, ''),
                 :api_key_env_var, source.enabled, 0
-            );
-        exception when others then
-            if sqlcode != -942 then raise; end if;
-        end;
-        """,
-        {"module_key": HISTORY_ASK_MODULE_KEY, "api_key_env_var": DEFAULT_API_KEY_ENV_VAR},
-    )
+            )
+            """,
+            {"module_key": HISTORY_ASK_MODULE_KEY, "api_key_env_var": DEFAULT_API_KEY_ENV_VAR},
+        )
     _table_ready = True
 
 

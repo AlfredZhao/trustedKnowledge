@@ -1,6 +1,8 @@
 .git
 .codegraph
 .run
+output
+.env.docker
 logs
 backend/.env
 backend/data

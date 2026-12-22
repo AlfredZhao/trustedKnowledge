@@ -50,6 +50,7 @@ test("shows matching frontend and backend build information", async ({ page }) =
   await page.getByRole("button", { name: "v1.0.7" }).click();
   const dialog = page.getByRole("dialog", { name: "系统信息" });
   await expect(dialog).toBeVisible();
+  await expect(dialog.getByRole("link", { name: /下载 tk/ })).toHaveAttribute("href", "https://github.com/AlfredZhao/trustedKnowledge/releases?q=tk-v");
   await expect(dialog.getByText("前后端版本一致")).toBeVisible();
   await expect(dialog.getByText("v1.0.7")).toHaveCount(3);
   await expect(dialog.getByText("abcdef123456")).toHaveCount(2);
@@ -66,6 +67,10 @@ test("warns on version mismatch and remains reachable on mobile light theme", as
   const dialog = page.getByRole("dialog", { name: "系统信息" });
   await expect(dialog.getByText("前后端版本不一致")).toBeVisible();
   await expect(dialog.getByText("v1.0.6")).toBeVisible();
+  const download = dialog.getByRole("link", { name: /下载 tk/ });
+  await download.scrollIntoViewIfNeeded();
+  await expect(download).toBeInViewport();
+  expect(await download.evaluate(node => node.parentElement!.scrollWidth <= node.parentElement!.clientWidth + 1)).toBe(true);
   expect(await dialog.evaluate(node => node.scrollWidth <= node.clientWidth + 1)).toBe(true);
   await dialog.getByRole("button", { name: "关闭系统信息" }).click();
   await expect(dialog).toBeHidden();
