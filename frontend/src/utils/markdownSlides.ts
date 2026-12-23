@@ -13,11 +13,13 @@ export interface MarkdownSlide {
 export interface PreparedSlides {
   markdown: string;
   breaks: number[];
+  directives: { type: "break"; sourceStart: number; sourceEnd: number; text?: string }[];
 }
 
 /** Recognize explicit breaks only outside fenced code, display math and comments. */
 export function prepareMarkdownSlides(markdown: string): PreparedSlides {
   const lines = markdown.replace(/\r\n?/g, "\n").split("\n");
+  const directives: PreparedSlides["directives"] = [];
   const explicit: number[] = [];
   const headings: number[] = [];
   let fence: { character: string; length: number } | null = null;
@@ -52,14 +54,21 @@ export function prepareMarkdownSlides(markdown: string): PreparedSlides {
     }
     if (/^<!--\s*slide\s*-->$/i.test(trimmed)) {
       explicit.push(index);
+      directives.push({ type: "break", sourceStart: index, sourceEnd: index });
       // Keep source line numbers unchanged; don't expose presentation directives.
+      lines[index] = "";
+      return;
+    }
+    const layout = trimmed.match(/^<!--\s*((?:columns|column|endcolumns|page|endpage)\b.*?)\s*-->$/i);
+    if (layout) {
+      directives.push({ type: "break", sourceStart: index, sourceEnd: index, text: layout[1].toLowerCase() });
       lines[index] = "";
       return;
     }
     if (trimmed.includes("<!--") && !trimmed.includes("-->")) comment = true;
     if (/^#{1,2}\s+/.test(line)) headings.push(index);
   });
-  return { markdown: lines.join("\n"), breaks: explicit.length ? explicit : headings };
+  return { directives, markdown: lines.join("\n"), breaks: explicit.length ? explicit : headings };
 }
 
 type Segment = { node: Node; start: number; end: number; atomic: boolean };

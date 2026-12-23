@@ -90,11 +90,28 @@ def validate(directory: Path) -> dict:
     label_ends = {}
     assets = {asset['id']: asset for asset in source['assets']}
     actual_ppt_links = set()
+    speaker_ids = {b['id'] for b in source['blocks'] if b['type'] == 'code' and b.get('language', '').lower() == 'notes'}
+    blocks = {b['id']: b for b in source['blocks']}
     for slide, page in zip(prs.slides, plan['pages']):
+        windows = {e['block'] for e in page['elements'] if e['name'].endswith(':code-window')}
+        for key in windows:
+            if not any(n['block'] == key and n['text'] == blocks[key]['text'] for n in page.get('notes', [])):
+                errors.append(f'Code window missing its full source on the same slide: {key}')
         if page.get('notes'):
-            expected_notes = '\n\n'.join(f'Markdown source [{item["block"]}]\n{item["text"]}' for item in page['notes'])
+            sections = []
+            for item in page['notes']:
+                key = item['block']
+                if key in windows:
+                    language = ' '.join(blocks[key].get('language', '').split()).upper() or 'CODE'
+                    lines = len(blocks[key]['text'].split('\n'))
+                    sections.append(f'完整源代码 · {language} · {lines} 行\n' + item['text'])
+                elif key in speaker_ids:
+                    sections.append(item['text'])
+                else:
+                    sections.append(f'Markdown source [{key}]\n' + item['text'])
+            expected_notes = '\n\n'.join(sections)
             if not slide.has_notes_slide or slide.notes_slide.notes_text_frame.text != expected_notes:
-                errors.append(f'Mermaid speaker-note source differs on slide: {page["title"]}')
+                errors.append(f'Speaker notes differ on slide: {page["title"]}')
             else:
                 for item in page['notes']: reconstructed[item['block']] += item['text']
         shapes = {shape.name: shape for shape in slide.shapes}
@@ -118,7 +135,8 @@ def validate(directory: Path) -> dict:
                 if actual != expected: errors.append(f'PPT text differs: {shape.name}')
                 if 'line_runs' in element and ''.join(text_of(line) for line in element['line_runs']) != original.replace('\n', ''):
                     errors.append(f'Heading text lost during line layout: {shape.name}')
-                if block: reconstructed[block] += original if 'line_runs' in element and actual == expected else actual
+                if block and block not in windows:
+                    reconstructed[block] += original if 'line_runs' in element and actual == expected else actual
                 if shape.name.endswith((':list-label', ':step-title', ':metric-title', ':compare-title')):
                     label_ends[block] = len(reconstructed[block])
             elif element['kind'] == 'image':
@@ -193,7 +211,10 @@ def validate(directory: Path) -> dict:
     # Exact code whitespace check (normal paragraph whitespace is separately normalized).
     actual_paragraphs = [word_text(p._p) for p in doc.paragraphs]
     for block in source['blocks']:
-        if block['type'] == 'code' and block['text'] not in actual_paragraphs:
+        if block['id'] in speaker_ids:
+            if '演讲者备注：' + block['text'] not in actual_paragraphs:
+                errors.append(f'Word speaker note missing: {block["id"]}')
+        elif block['type'] == 'code' and block['text'] not in actual_paragraphs:
             errors.append(f'Word code whitespace changed: {block["id"]}')
     alt_texts = [shape._inline.docPr.get('descr') for shape in doc.inline_shapes]
     for asset in source['assets']:

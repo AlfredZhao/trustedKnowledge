@@ -652,3 +652,327 @@ test("AIBS measured grids, compact groups and split punctuation", async ({ page,
   await expect(page.locator(".office-page-text")).toContainText("提升效率：通过智能问答");
   await expect(page.locator(".office-page-text")).toContainText("风险控制: 保留");
 });
+
+test("unclosed speaker notes cannot hide the rest of the document", async ({ page, context }) => {
+  const state = { requests: [], downloads: 0, external: [] };
+  await routeApp(context, state);
+  await openOffice(page, "# 方案\n\n```notes\n补充说明\n\n## 正文\n重要结论");
+  await expect(page.getByRole("alert")).toContainText("演讲者备注缺少结束围栏");
+  expect(state.requests).toHaveLength(0);
+});
+
+test("AIBS speaker notes stay with the page, separate from Mermaid and outside the canvas", async ({ page, context }) => {
+  await routeApp(context, { requests: [], downloads: 0, external: [], real: true });
+  await openOffice(page, [
+    "# 备注演示", "## 测试结果", "结论：仅验证单用户场景。",
+    "```notes\n讲解背景 <b>原文</b>\n分两步说明\n```",
+    "```mermaid\nflowchart LR\n A --> B\n```", "```notes\n补充图示说明\n```",
+    "## 下一主题", "仅有正文",
+  ].join("\n\n"));
+  const canvas = page.locator(".office-canvas");
+  await expect(canvas).toBeVisible({ timeout: 20000 });
+  await page.getByLabel("跳转页码").fill("2");
+  await page.getByLabel("跳转页码").press("Enter");
+  await expect(canvas.locator('[data-office-object$=":takeaway"]')).toContainText("仅验证单用户");
+  await expect(canvas).not.toContainText("讲解背景");
+  const detail = page.getByRole("button", { name: "展开本页", exact: true });
+  for (const [width, height] of [[1440, 900], [390, 844], [844, 390]]) {
+    await page.setViewportSize({ width, height });
+    await page.evaluate(dark => { document.documentElement.dataset.theme = dark ? "dark" : "light"; }, width === 390);
+    await reachable(page);
+    await expect(detail).toHaveAttribute("data-has-notes", "true");
+    await detail.click();
+    const notes = page.locator(".office-speaker-notes");
+    await expect(notes.locator("p")).toHaveText(["讲解背景 <b>原文</b>\n分两步说明", "补充图示说明"]);
+    await expect(notes.locator("b")).toHaveCount(0);
+    await notes.locator("summary").click();
+    await expect(notes.locator("p").first()).toBeHidden();
+    await page.locator(".office-page-text summary").filter({ hasText: "Mermaid 源码" }).click();
+    await expect(page.locator(".office-page-text pre")).toContainText("A --> B");
+    expect(await page.locator(".office-page-text").evaluate(n => n.scrollWidth <= n.clientWidth)).toBeTruthy();
+    await page.getByRole("button", { name: "返回放映" }).click();
+  }
+  await page.getByRole("button", { name: "下一页", exact: true }).click();
+  await expect(canvas).toContainText("仅有正文");
+  await expect(detail).toHaveAttribute("data-has-notes", "false");
+});
+
+test("long SQL scrolls on one slide, copies the full source and switches to paged export", async ({ page, context }, testInfo) => {
+  test.setTimeout(100000);
+  const state = { real: true, requests: [] as any[], downloads: 0, external: [] as string[] };
+  await routeApp(context, state);
+  await context.addInitScript(() => Object.defineProperty(navigator, "clipboard", {
+    value: { writeText: async (text: string) => { (window as any).copied = text; } },
+  }));
+  const sql = ["-- <b>原文</b>", "", ...Array.from({ length: 80 }, (_, i) =>
+    `    SELECT ${i} AS item FROM orders;`), "-- " + "x".repeat(220), "\t-- 完整结尾"].join("\n");
+  await openOffice(page, [
+    "# 演示", "## 查询", "以下是示例。", "```sql\n" + sql + "\n```", "结论：保留当前页。",
+    "```notes\n先解释查询。\n```", "## 下个主题", "后续正文",
+  ].join("\n\n"));
+  const canvas = page.locator(".office-canvas");
+  await expect(canvas).toBeVisible({ timeout: 15000 });
+  await page.getByLabel("跳转页码").fill("2");
+  await page.getByLabel("跳转页码").press("Enter");
+  const view = canvas.locator(".office-code-scroll");
+  await expect(view).toBeVisible();
+  expect(await view.locator("code").textContent()).toBe(sql);
+  await expect(view.locator(".hljs-keyword").first()).toHaveText("SELECT");
+  await expect(view.locator("b")).toHaveCount(0);
+  await expect(canvas).toContainText("共 84 行");
+  await expect(canvas).toContainText("结论：保留当前页");
+  await expect(page.locator(".slide-page-picker")).toContainText("/ 3");
+  await canvas.screenshot({ path: testInfo.outputPath("long-sql.png") });
+  await canvas.getByRole("button", { name: "复制完整代码" }).click();
+  expect(await page.evaluate(() => (window as any).copied)).toEqual(sql);
+  await view.hover();
+  await page.mouse.wheel(0, 360);
+  await expect.poll(() => view.evaluate(e => e.scrollTop)).toBeGreaterThan(0);
+  await view.focus();
+  await page.keyboard.press("PageDown");
+  await page.waitForTimeout(300);
+  const offset = await view.evaluate(e => e.scrollTop);
+  await page.getByRole("button", { name: "下一页", exact: true }).click();
+  await expect(canvas).toContainText("后续正文");
+  await page.getByRole("button", { name: "上一页", exact: true }).click();
+  await expect.poll(() => view.evaluate(e => e.scrollTop)).toBe(offset);
+  await page.getByRole("button", { name: "展开本页", exact: true }).click();
+  expect(await page.locator(".office-page-text code").textContent()).toBe(sql);
+  await expect(page.locator(".office-page-text")).not.toContainText("Mermaid");
+  await expect(page.locator(".office-speaker-notes")).toContainText("先解释查询");
+  await page.getByRole("button", { name: "返回放映" }).click();
+  await mockPresentationFullscreen(page, "denied");
+  await page.getByRole("button", { name: "幻灯片全屏", exact: true }).click();
+  for (const [width, height] of [[1440, 900], [320, 568], [844, 390]]) {
+    await page.setViewportSize({ width, height });
+    await page.evaluate(dark => { document.documentElement.dataset.theme = dark ? "dark" : "light"; }, width === 320);
+    await canvas.getByRole("button", { name: "放大代码" }).click();
+    const modal = page.getByRole("dialog", { name: "代码专注模式" });
+    await expect(modal).toBeVisible();
+    await modal.getByRole("button", { name: "增大代码字号" }).click();
+    await expect(modal.locator(".office-code-scroll")).toHaveCSS("font-size", "22px");
+    await modal.getByRole("button", { name: "减小代码字号" }).click();
+    expect(await modal.evaluate(e => e.scrollWidth <= e.clientWidth && e.scrollHeight <= e.clientHeight)).toBeTruthy();
+    await modal.locator(".office-code-scroll").evaluate(e => { e.scrollLeft = e.scrollWidth; e.scrollTop = e.scrollHeight; });
+    await expect(modal.locator("footer")).toContainText("–84 行");
+    await modal.screenshot({ path: testInfo.outputPath("focused-" + width + ".png") });
+    await page.keyboard.press("Escape");
+    await expect(modal).toHaveCount(0);
+    await expect(page.locator(".office-screen")).toHaveClass(/slide-presenting/);
+    await expect(canvas).toContainText("结论：保留当前页");
+  }
+  await page.keyboard.press("Escape");
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.getByRole("button", { name: "导出设置" }).click();
+  await page.getByLabel("长代码展示方式").selectOption("aibs-v1-paged-code");
+  await page.getByRole("button", { name: "应用设置并预览" }).click();
+  await expect(canvas).toContainText("SELECT", { timeout: 15000 });
+  await expect(view).toHaveCount(0);
+  await expect(page.locator(".slide-page-picker")).not.toContainText("/ 3");
+  expect(state.requests.at(-1).template).toBe("aibs-v1-paged-code");
+  const download = page.waitForEvent("download");
+  await page.getByRole("button", { name: "导出 PPTX", exact: true }).click();
+  await download;
+  expect(state.requests.at(-1).template).toBe("aibs-v1-paged-code");
+});
+
+test("explicit columns isolate code scroll, preserve literal directives and stack zoomable images", async ({ page, context }) => {
+  await routeApp(context, { requests: [], downloads: 0, external: [], real: true });
+  const sql = "SELECT 1;\n".repeat(48) + "<!-- column -->";
+  const picture = "/api/media/abcdefghijklmnopqrstuvwx12345678/content";
+  await openOffice(page, [
+    "# 对比", "## 两组查询", "<!-- columns -->", "#### 之前", "```sql\n" + sql + "\n```",
+    "<!-- column -->", "#### 之后", "```sql\n" + sql + "\n```", "<!-- endcolumns -->",
+    "## 运行结果", "<!-- columns: 55/45 -->", "```sql\nSELECT 1;\n```", "<!-- column -->",
+    `![结果一](${picture})`, `![结果二](${picture})`, "<!-- endcolumns -->", "```notes\n保留备注\n```",
+  ].join("\n\n"));
+  const canvas = page.locator(".office-canvas");
+  await expect(canvas).toBeVisible({ timeout: 20000 });
+  await expect(page.locator(".slide-page-picker")).toContainText("/ 3");
+  const next = page.getByRole("button", { name: "下一页", exact: true });
+  await page.getByLabel("跳转页码").fill("2");
+  await page.getByLabel("跳转页码").press("Enter");
+  const views = canvas.locator(".office-code-scroll");
+  await expect(views).toHaveCount(2);
+  expect(await views.first().locator("code").textContent()).toBe(sql);
+  await views.first().evaluate(e => e.scrollTop = 90);
+  expect(await views.nth(1).evaluate(e => e.scrollTop)).toBe(0);
+  expect(await views.first().evaluate(e => e.scrollTop)).toBe(90);
+  await next.click();
+  await expect(views).toHaveCount(1);
+  const pictures = canvas.locator(".office-column-image");
+  await expect(pictures).toHaveCount(2);
+  for (const [width, height] of [[1440, 900], [390, 844], [844, 390]]) {
+    await page.setViewportSize({ width, height });
+    await page.evaluate(dark => { document.documentElement.dataset.theme = dark ? "dark" : "light"; }, width === 390);
+    await reachable(page);
+    await pictures.first().click();
+    await expect(page.getByRole("dialog", { name: "图片放大" })).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(page.locator(".office-image-dialog[open]")).toHaveCount(0);
+    await expect(canvas).toBeVisible();
+  }
+  await page.getByRole("button", { name: "展开本页", exact: true }).click();
+  await expect(page.locator(".office-speaker-notes")).toContainText("保留备注");
+  await page.locator(".office-page-text .office-column-image").last().click();
+  await page.getByRole("button", { name: "关闭图片" }).click();
+});
+
+test("layout picker keeps selections and AIBS flows a full-width takeaway under both windows", async ({ page, context }) => {
+  await routeApp(context, { requests: [], downloads: 0, external: [], real: true });
+  await page.goto("http://office.test/?layoutPicker");
+  const field = page.getByLabel("测试正文");
+  const picker = page.getByRole("combobox", { name: "插入布局" });
+  const selected = () => field.evaluate((n: HTMLTextAreaElement) => n.value.slice(n.selectionStart, n.selectionEnd));
+  for (const [width, height] of [[1440, 900], [320, 568]]) {
+    await page.setViewportSize({ width, height });
+    await page.evaluate(dark => { document.documentElement.dataset.theme = dark ? "dark" : "light"; }, width === 320);
+    await expect(picker).toBeInViewport();
+    for (const preset of ["50/50", "60/40", "40/60", "result", "compare"]) {
+      await field.fill("");
+      await picker.selectOption(preset);
+      await expect.poll(selected).toBe(preset.includes("/") ? "左栏内容" : "左侧代码");
+      expect(await field.inputValue()).toContain(preset === "50/50" || preset === "compare" ? "<!-- columns -->" : `<!-- columns: ${preset === "result" ? "55/45" : preset} -->`);
+      await expect(picker).toHaveValue("");
+    }
+  }
+  const left = "```sql\n" + "SELECT 1;\n".repeat(36) + "```";
+  const prefix = "# 演示\n\n## 对照\n\n两组查询。\n\n";
+  await field.fill(prefix + left + "\n\n**结论**：结果一致。");
+  await field.evaluate((n: HTMLTextAreaElement, range) => n.setSelectionRange(range[0], range[1]), [prefix.length, prefix.length + left.length]);
+  await picker.selectOption("compare");
+  await expect.poll(selected).toBe("右侧代码");
+  await page.keyboard.insertText("SELECT 1;");
+  expect(await field.inputValue()).toContain("<!-- columns -->\n\n" + left + "\n\n<!-- column -->");
+  await page.getByRole("button", { name: "导出", exact: true }).click();
+  const canvas = page.locator(".office-canvas");
+  await expect(canvas).toBeVisible({ timeout: 15000 });
+  await page.getByLabel("跳转页码").fill("2");
+  await page.getByLabel("跳转页码").press("Enter");
+  await expect(page.locator(".slide-page-picker")).toContainText("/ 2");
+  await expect(canvas.locator(".office-code")).toHaveCount(2);
+  await expect(canvas.locator('[data-office-object$=":takeaway"]')).toContainText("结果一致");
+  for (const width of [320, 1440]) {
+    await page.setViewportSize({ width, height: width === 320 ? 568 : 900 });
+    await reachable(page);
+    // ResizeObserver updates the canvas scale asynchronously. Compare both boxes in the same frame.
+    const { takeaway, right } = await canvas.evaluate(node => ({
+      takeaway: node.querySelector('[data-office-object$=":takeaway"]')!.getBoundingClientRect().toJSON(),
+      right: Array.from(node.querySelectorAll(".office-code")).at(-1)!.getBoundingClientRect().toJSON(),
+    }));
+    expect(takeaway.y).toBeGreaterThan(right.y + right.height);
+    expect(takeaway.width).toBeGreaterThan(right.width * 1.9);
+  }
+});
+
+test("tree captions and two-shot SQL demos use their own safe regions", async ({ page, context }, testInfo) => {
+  await routeApp(context, { requests: [], downloads: 0, external: [], real: true });
+  const pics = await page.evaluate(() => [780, 640].map((height, i) => {
+    const canvas = document.createElement("canvas");
+    canvas.width = 1000; canvas.height = height;
+    const c = canvas.getContext("2d")!;
+    c.fillStyle = i ? "#e9f1ef" : "#f4f1ed"; c.fillRect(0, 0, 1000, height);
+    c.fillStyle = "#312d2a"; c.font = "bold 48px sans-serif";
+    c.fillText(i ? "Query results" : "SQL", 60, 90);
+    return canvas.toDataURL().split(",")[1];
+  }));
+  await page.route("**/api/media/*/content", route => route.fulfill({
+    contentType: "image/png", body: Buffer.from(pics[route.request().url().includes("/api/media/b") ? 1 : 0], "base64"),
+  }));
+  const tree = [
+    "报废事件", "├─ 执行于 → 工序步骤 12 → 归属 → 工作中心", "└─ 影响 → 单片",
+    "          ├─ AVI 汇总 → 设备（汇总来源）", "          ├─ AVI A 面 → 设备（明细来源）",
+    "          └─ AVI B 面 → 设备（明细来源）",
+  ].join("\n");
+  await openOffice(page, [
+    "# 示例", "## 关系边与检测记录不能直接比较", "同时展示制造与检测两条分支。", "```text\n" + tree + "\n```",
+    "- 制造、检测和设备分别对应三组关系。\n- 汇总与明细的来源不同。\n- 应在同一层级比较记录。",
+    "## SQL和查询效果对比", "### Nvidia Auto Ontology", "<!-- columns: 40/60 -->",
+    "```sql\n" + "SELECT id FROM results;\n".repeat(66) + "```", "<!-- column -->",
+    "![查询](/api/media/abcdefghijklmnopqrstuvwx12345678/content)",
+    "![结果](/api/media/bbcdefghijklmnopqrstuvwx12345678/content)", "<!-- endcolumns -->",
+  ].join("\n\n"));
+  const canvas = page.locator(".office-canvas");
+  await expect(canvas).toBeVisible({ timeout: 15000 });
+  await expect(page.locator(".slide-page-picker")).toContainText("/ 3");
+  for (const width of [1440, 390]) {
+    await page.setViewportSize({ width, height: 844 });
+    await page.evaluate(dark => { document.documentElement.dataset.theme = dark ? "dark" : "light"; }, width === 390);
+    await page.getByLabel("跳转页码").fill("2");
+    await page.getByLabel("跳转页码").press("Enter");
+    const note = canvas.locator('[data-office-object$=":explanation"]');
+    const snippet = canvas.locator('[data-office-object$=":snippet"]');
+    await expect(note).toHaveCSS("align-items", "center");
+    expect(await snippet.textContent()).toBe(tree);
+    expect(await snippet.evaluate(n => n.scrollWidth <= n.clientWidth && n.scrollHeight <= n.clientHeight)).toBe(true);
+    await expect(canvas.locator(".office-code")).toHaveCount(0);
+    if (width === 1440) await canvas.screenshot({ path: testInfo.outputPath("tree-card.png") });
+    await page.getByRole("button", { name: "下一页", exact: true }).click();
+    const images = canvas.locator(".office-column-image");
+    await expect(images).toHaveCount(2);
+    const title = await canvas.locator(".office-canvas-text").first().boundingBox();
+    const first = await images.first().boundingBox(), second = await images.last().boundingBox();
+    const box = await canvas.boundingBox();
+    expect(first!.x).toBeGreaterThan(title!.x + title!.width);
+    expect(first!.y - box!.y).toBeLessThan(box!.height * .08);
+    expect(first!.width).toBeGreaterThan(box!.width * .31);
+    expect(second!.y).toBeGreaterThan(first!.y + first!.height);
+    expect(second!.y + second!.height).toBeLessThan(box!.y + box!.height * .89);
+    await reachable(page);
+    if (width === 1440) await canvas.screenshot({ path: testInfo.outputPath("two-shot.png") });
+  }
+});
+
+test("single-page picker, adaptive table with takeaway, and one full-width column image", async ({ page, context }) => {
+  const state = { requests: [] as any[], downloads: 0, external: [] as string[], real: true };
+  await routeApp(context, state);
+  const png = await page.evaluate(() => {
+    const canvas = document.createElement("canvas");
+    canvas.width = 794; canvas.height = 548;
+    return canvas.toDataURL().split(",")[1];
+  });
+  await page.route("**/api/media/*/content", route => route.fulfill({ contentType: "image/png", body: Buffer.from(png, "base64") }));
+  await page.goto("http://office.test/?layoutPicker");
+  const field = page.getByLabel("测试正文");
+  const table = ["## 任务与建议", "|业务任务|入口选项|复核建议|", "|---|---|---|",
+    ...[[8,10,21],[11,10,18],[7,14,13],[12,14,18]].map(row => "|" + row.map(n => "文".repeat(n)).join("|") + "|"),
+    "", "结论：" + "复核建议。".repeat(10)].join("\n");
+  const demo = ["## SQL和查询效果对比", "### OntoForge", "<!-- columns: 40/60 -->",
+    "```sql\n<!-- page -->\n" + "SELECT 1;\n".repeat(60) + "```", "<!-- column -->",
+    "![查询](/api/media/abcdefghijklmnopqrstuvwx12345678/content)", "<!-- endcolumns -->"].join("\n\n");
+  const before = "# 演示\n\n" + table + "\n\n";
+  await field.fill(before + demo);
+  await field.evaluate((n: HTMLTextAreaElement, offset) => n.setSelectionRange(offset, n.value.length), before.length);
+  await page.getByLabel("插入布局").selectOption("page");
+  await expect(field).toHaveValue(before + "<!-- page -->\n\n" + demo + "\n\n<!-- endpage -->");
+  await page.getByRole("button", { name: "导出", exact: true }).click();
+  const canvas = page.locator(".office-canvas");
+  await expect(canvas).toBeVisible({ timeout: 15000 });
+  await expect(page.locator(".slide-page-picker")).toContainText("/ 3");
+  for (const width of [1440, 390]) {
+    await page.setViewportSize({ width, height: 844 });
+    await page.evaluate(dark => document.documentElement.dataset.theme = dark ? "dark" : "light", width === 390);
+    await page.getByLabel("跳转页码").fill("2");
+    await page.getByLabel("跳转页码").press("Enter");
+    const tableNode = canvas.locator("table");
+    await expect(tableNode.locator("tr")).toHaveCount(5);
+    await expect(tableNode.locator("td").first()).toHaveCSS("vertical-align", "middle");
+    const tableBox = await tableNode.boundingBox();
+    const takeaway = await canvas.locator('[data-office-object$=":takeaway"]').boundingBox();
+    expect(takeaway!.y).toBeGreaterThan(tableBox!.y + tableBox!.height);
+    await page.getByRole("button", { name: "下一页", exact: true }).click();
+    const img = await canvas.locator(".office-column-image").boundingBox();
+    const code = await canvas.locator(".office-code").boundingBox();
+    expect(img!.width / code!.width).toBeCloseTo(1.5, 2);
+    expect(img!.y).toBeLessThan(code!.y);
+    await expect(canvas.locator(".office-code code")).toContainText("<!-- page -->");
+    await reachable(page);
+  }
+});
+
+test("oversized page reports source lines and offers a retry", async ({ page, context }) => {
+  await routeApp(context, { requests: [], downloads: 0, external: [], real: true });
+  await openOffice(page, ["# 标题", "<!-- page -->", "## 测试", "长内容".repeat(500), "<!-- endpage -->"].join("\n\n"));
+  await expect(page.getByRole("alert")).toContainText("第 3～9 行", { timeout: 15000 });
+  await expect(page.getByRole("button", { name: "重新预览" })).toBeEnabled();
+});

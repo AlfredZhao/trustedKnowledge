@@ -3,13 +3,14 @@ import { ChevronLeft, ChevronRight, Download, List, Loader2, Maximize, Minimize,
 import { downloadOffice, getOfficeLimits, previewOffice } from "../api/office";
 import { assertOfficeAssets } from "../utils/officeAssetLimits";
 import { prepareOfficeSource } from "../utils/officeSource";
-import type { OfficeLimits, OfficeMetadata, OfficePreview, OfficeSource } from "../utils/officeTypes";
+import type { OfficeLimits, OfficeMetadata, OfficePayload, OfficePreview, OfficeSource } from "../utils/officeTypes";
 import { sessionIdentity, watchSlideSession, type SlideSnapshot } from "../utils/markdownSlidesSession";
-import OfficeCanvas, { OfficePageText } from "./OfficeCanvas";
+import OfficeCanvas, { isSpeakerNote, OfficePageText } from "./OfficeCanvas";
 import SlidePresentationControls from "./SlidePresentationControls";
 import { useSlidePresentation } from "./useSlidePresentation";
 
-const emptyMetadata: OfficeMetadata = { subtitle: "", version: "", footer: "" };
+type Settings = OfficeMetadata & Pick<OfficePayload, "template">;
+const emptyMetadata: Settings = { subtitle: "", version: "", footer: "", template: "aibs-v1" };
 
 export default function MarkdownOfficeWorkspace({ snapshot, onClose, onReading, onRefresh, notice = "", standalone = false }: {
   snapshot: SlideSnapshot; onClose: () => void; onReading?: () => void; standalone?: boolean;
@@ -24,8 +25,8 @@ export default function MarkdownOfficeWorkspace({ snapshot, onClose, onReading, 
   const metadataRef = useRef(emptyMetadata);
   const [source, setSource] = useState<OfficeSource | null>(null);
   const [preview, setPreview] = useState<OfficePreview | null>(null);
-  const [metadata, setMetadata] = useState<OfficeMetadata>(emptyMetadata);
-  const [draft, setDraft] = useState<OfficeMetadata>(emptyMetadata);
+  const [metadata, setMetadata] = useState<Settings>(emptyMetadata);
+  const [draft, setDraft] = useState<Settings>(emptyMetadata);
   const [panel, setPanel] = useState<"settings" | "directory" | "detail" | null>(null);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
@@ -36,6 +37,8 @@ export default function MarkdownOfficeWorkspace({ snapshot, onClose, onReading, 
   const [light, setLight] = useState(document.documentElement.dataset.theme === "light");
   metadataRef.current = metadata;
   const page = preview?.pages[index];
+  const hasNotes = Boolean(source && page?.notes?.some(n => isSpeakerNote(source, n.block)
+    || page.elements.some(e => e.block === n.block && e.name.endsWith(":code-window"))));
   const presentation = useSlidePresentation(root, busy || !!error || !!panel);
 
   const run = async (action: (signal: AbortSignal, content: OfficeSource) => Promise<void>, initial: string) => {
@@ -71,14 +74,15 @@ export default function MarkdownOfficeWorkspace({ snapshot, onClose, onReading, 
     }
   };
 
-  const build = (settings: OfficeMetadata) => {
+  const build = ({ template, ...settings }: Settings, anchor = snapshot.sourceLine) => {
     setPreview(null);
     void run(async (signal, content) => {
-      const result = await previewOffice({ template: "aibs-v1", source: content, metadata: settings }, signal);
+      const result = await previewOffice({ template, source: content, metadata: settings }, signal);
       signal.throwIfAborted();
       if (!valid.current || owner.current !== sessionIdentity()) return;
       setPreview(result);
-      const start = snapshot.sourceLine <= 0 ? 0 : result.pages.findIndex(item => item.elements.some(element => content.blocks.some(block => block.id === element.block && block.sourceEnd >= snapshot.sourceLine)));
+      const start = anchor <= 0 ? 0 : result.pages.findIndex(item =>
+        [...item.elements, ...(item.notes || [])].some(element => content.blocks.some(block => block.id === element.block && block.sourceEnd >= anchor)));
       setIndex(Math.max(0, start));
       setMessage("固定 16:9 近似预览 · 不随窗口尺寸重新分页");
     }, "正在按 AIBS 模板排版…");
@@ -143,9 +147,10 @@ export default function MarkdownOfficeWorkspace({ snapshot, onClose, onReading, 
   };
   const keyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     event.stopPropagation();
+    if ((event.target as Element).closest("dialog.office-code-dialog")) return;
     if (event.key === "Tab") {
       const scope = root.current?.querySelector<HTMLElement>("[data-office-panel]") ?? root.current;
-      const controls = Array.from(scope?.querySelectorAll<HTMLElement>("button:not(:disabled),input:not(:disabled),select,a[href],summary") || []).filter(node => node.getClientRects().length && !node.closest("[hidden]"));
+      const controls = Array.from(scope?.querySelectorAll<HTMLElement>("button:not(:disabled),input:not(:disabled),select,a[href],summary,.office-code-scroll") || []).filter(node => node.getClientRects().length && !node.closest("[hidden]"));
       const first = controls[0], last = controls[controls.length - 1];
       if (first && (!scope?.contains(document.activeElement) || document.activeElement === root.current || (event.shiftKey && document.activeElement === first) || (!event.shiftKey && document.activeElement === last))) { event.preventDefault(); (event.shiftKey ? last : first).focus(); }
     } else if (event.key === "Escape") {
@@ -158,7 +163,8 @@ export default function MarkdownOfficeWorkspace({ snapshot, onClose, onReading, 
     }
   };
   const download = (format: "pptx" | "docx") => void run(async (signal, content) => {
-    await downloadOffice({ template: "aibs-v1", source: content, metadata }, format, snapshot.title, signal);
+    const { template, ...settings } = metadata;
+    await downloadOffice({ template, source: content, metadata: settings }, format, snapshot.title, signal);
     signal.throwIfAborted(); if (valid.current) setMessage(`${format.toUpperCase()} 已生成并请求下载，请在 Office 中检查后交付。`);
   }, `正在生成 ${format.toUpperCase()}…`);
 
@@ -184,7 +190,7 @@ export default function MarkdownOfficeWorkspace({ snapshot, onClose, onReading, 
     </div>
     <div className="office-status" role={error ? "alert" : "status"}>{busy && <Loader2 size={16} className="animate-spin" />}{error || message}</div>
     <main className="office-main" aria-busy={busy}>
-      {preview && page && source ? <OfficeCanvas preview={preview} page={page} assets={source.assets} /> : <div className="office-empty">{busy ? "正在准备模板内容…" : error ? "可重新预览，或尝试直接导出 DOCX。" : "暂无模板预览，可点击“重新预览”。"}</div>}
+      {preview && page && source ? <OfficeCanvas preview={preview} page={page} source={source} /> : <div className="office-empty">{busy ? "正在准备模板内容…" : error ? "可重新预览，或尝试直接导出 DOCX。" : "暂无模板预览，可点击“重新预览”。"}</div>}
     </main>
     <footer className="slide-footer office-footer">
       <div className="slide-navigation">
@@ -192,17 +198,23 @@ export default function MarkdownOfficeWorkspace({ snapshot, onClose, onReading, 
         <label className="slide-page-picker"><span className="sr-only">跳转页码</span><input key={`${index}-${preview?.pages.length}`} aria-label="跳转页码" type="number" inputMode="numeric" min={1} max={preview?.pages.length || 1} defaultValue={preview ? index + 1 : 0} disabled={busy || !preview} onBlur={event => { const value = Number(event.target.value); const target = changePage(Number.isFinite(value) && value >= 1 ? value - 1 : index); event.target.value = String(target + 1); }} onKeyDown={event => { if (event.key === "Enter") event.currentTarget.blur(); }} /><span>/ {preview?.pages.length || 0}</span></label>
         <button className="slide-control" type="button" disabled={busy || !preview || index >= preview.pages.length - 1} onClick={() => changePage(index + 1)}>下一页<ChevronRight size={16} /></button>
         <button className="slide-control" type="button" disabled={busy || !preview} onClick={() => setPanel("directory")}><List size={15} />目录</button>
-        <button className="slide-control" type="button" disabled={busy || !page} onClick={() => setPanel("detail")}>展开本页</button>
+        <button className="slide-control" type="button" disabled={busy || !page} data-has-notes={hasNotes}
+          title={hasNotes ? "本页含演讲者备注" : undefined} onClick={() => setPanel("detail")}>展开本页</button>
       </div>
     </footer>
     <SlidePresentationControls presentation={presentation} index={index} count={preview?.pages.length || 0} busy={busy}
-      message={error || message} onNavigate={changePage} onDirectory={() => setPanel("directory")} onDetail={() => setPanel("detail")}
+      message={error || message} hasNotes={hasNotes} onNavigate={changePage} onDirectory={() => setPanel("directory")} onDetail={() => setPanel("detail")}
       onRefresh={onRefresh ? refreshContent : undefined} />
     {panel && <div className="slide-panel-backdrop" onClick={event => { if (event.target === event.currentTarget) closePanel(); }}><section className="slide-panel office-panel" data-office-panel role="dialog" aria-modal="true" aria-label={panel === "settings" ? "Office 导出设置" : panel === "directory" ? "模板目录" : "本页详细内容"}>
       <header><strong>{panel === "settings" ? "模板与封面信息" : panel === "directory" ? "模板目录" : "本页详细内容"}</strong><button className="slide-control" type="button" autoFocus onClick={closePanel}>返回放映</button></header>
-      {panel === "settings" ? <form className="office-settings" onSubmit={event => { event.preventDefault(); setMetadata(draft); closePanel(); build(draft); }}>
+      {panel === "settings" ? <form className="office-settings" onSubmit={event => { event.preventDefault(); setMetadata(draft); closePanel(); build(draft, refreshSourceLine()); }}>
         <label>PPTX 模板<select aria-label="PPTX 模板" value="aibs-v1" onChange={() => undefined}><option value="aibs-v1">aibs_ppt_template.pptx</option></select></label>
         <label>DOCX 模板<select aria-label="DOCX 模板" value="aibs-v1" onChange={() => undefined}><option value="aibs-v1">aibs_word_template.docx（通用文档）</option></select></label>
+        <label>长代码展示方式<select value={draft.template} onChange={event => setDraft({ ...draft, template: event.target.value as Settings["template"] })}>
+          <option value="aibs-v1">单页滚动，PPT 完整源码放入备注</option>
+          <option value="aibs-v1-paged-code">完整代码分页展示</option>
+        </select></label>
+        <p>单页模式下 PPTX 正文仅显示代码片段，完整源码可在演讲者备注中查看。自定义双栏始终使用单页模式。Word 始终保留全文。</p>
         <label>副标题（可选）<input value={draft.subtitle} maxLength={28} onChange={event => setDraft({ ...draft, subtitle: event.target.value })} /></label>
         <label>版本说明（可选）<input value={draft.version} maxLength={24} onChange={event => setDraft({ ...draft, version: event.target.value })} /></label>
         <label>页脚说明 / 保密级别（可选）<input value={draft.footer} maxLength={24} onChange={event => setDraft({ ...draft, footer: event.target.value })} /></label>

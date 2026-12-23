@@ -110,7 +110,6 @@ export async function prepareOfficeSource(markdown: string, signal: AbortSignal,
   if (markdown.length > 120_000) throw new Error("正文超过 120,000 字符，请拆分后导出。");
   const prepared = prepareMarkdownSlides(markdown);
   const lines = markdown.replace(/\r\n?/g, "\n").split("\n");
-  const manual = prepared.breaks.filter(line => /^\s*<!--\s*slide\s*-->\s*$/i.test(lines[line]));
   // Inert template prevents arbitrary <img> requests before media URL validation.
   const template = document.createElement("template");
   template.innerHTML = markdownToHtml(prepared.markdown, { sourceMap: true });
@@ -203,13 +202,15 @@ export async function prepareOfficeSource(markdown: string, signal: AbortSignal,
       return Array.from(node.childNodes).flatMap(child => runs(child, next));
     };
     const add = (block: Omit<OfficeBlock, "id">) => blocks.push({ id: `block-${blocks.length + 1}`, ...block });
-    let previous = -1;
+    let cursor = 0;
+    const insertDirectives = (before: number) => {
+      while (prepared.directives[cursor]?.sourceStart < before) add(prepared.directives[cursor++]);
+    };
     for (const wrapper of Array.from(host.children)) {
       signal.throwIfAborted();
       const start = Number((wrapper as HTMLElement).dataset.markdownSourceStart), end = Number((wrapper as HTMLElement).dataset.markdownSourceEnd);
       const base = { sourceStart: start, sourceEnd: end };
-      if (manual.some(line => line > previous && line <= start)) add({ ...base, type: "break" });
-      previous = end;
+      insertDirectives(start);
       const element = wrapper.firstElementChild!;
       if (element.matches("h1,h2,h3,h4")) add({ ...base, type: "heading", level: Number(element.tagName[1]), runs: runs(element) });
       else if (element.matches("[data-mermaid-block]")) {
@@ -218,7 +219,11 @@ export async function prepareOfficeSource(markdown: string, signal: AbortSignal,
         add({ ...base, type: "code", text: asset.alt, language: "mermaid" });
       } else if (element.matches("[data-code-block]")) {
         const code = element.querySelector("pre code")!;
-        add({ ...base, type: "code", text: code.textContent || "", language: code.className.replace("language-", "") });
+        const language = code.className.replace("language-", "");
+        if (language.toLowerCase() === "notes" && lines[end]?.trim() !== "```") {
+          throw new Error(`第 ${start + 1} 行的演讲者备注缺少结束围栏，请补齐后再导出。`);
+        }
+        add({ ...base, type: "code", text: code.textContent || "", language });
       } else if (element.matches(".tk-math-block")) {
         const asset = assetNodes.get(element.querySelector(".katex")!)!;
         add({ ...base, type: "graphic", asset: asset.id, alt: asset.alt });
@@ -258,6 +263,8 @@ export async function prepareOfficeSource(markdown: string, signal: AbortSignal,
       else throw new Error("存在暂不支持的 Markdown 内容块。");
       if (blocks.length > 500) throw new Error("内容超过 500 个块，请拆分后导出。");
     }
+    insertDirectives(lines.length);
+    if (blocks.length > 500) throw new Error("内容超过 500 个块，请拆分后导出。");
     return { blocks, assets };
   } finally { host.remove(); }
 }

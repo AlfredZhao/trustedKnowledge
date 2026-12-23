@@ -7,13 +7,14 @@ interface Props {
   count: number;
   busy: boolean;
   message?: string;
+  hasNotes?: boolean;
   onNavigate: (index: number) => void;
   onDirectory: () => void;
   onDetail: () => void;
   onRefresh?: () => void;
 }
 
-export default function SlidePresentationControls({ presentation, index, count, busy, message, onNavigate, onDirectory, onDetail, onRefresh }: Props) {
+export default function SlidePresentationControls({ presentation, index, count, busy, message, hasNotes, onNavigate, onDirectory, onDetail, onRefresh }: Props) {
   if (!presentation.active) return null;
   return <div className="slide-presentation-controls" data-slide-presentation-controls data-visible={presentation.controlsVisible}
     onPointerEnter={event => { if (event.pointerType === "mouse") presentation.hover(true); }}
@@ -24,7 +25,8 @@ export default function SlidePresentationControls({ presentation, index, count, 
       <span className="slide-presentation-count" aria-live="polite">{count ? index + 1 : 0} / {count}</span>
       <button className="slide-control" type="button" aria-label="下一页" disabled={busy || !count || index >= count - 1} onClick={() => onNavigate(index + 1)}><ChevronRight size={18} /></button>
       <button className="slide-control" type="button" disabled={busy || !count} onClick={onDirectory}><List size={16} />目录</button>
-      <button className="slide-control" type="button" disabled={busy || !count} onClick={onDetail}>展开本页</button>
+      <button className="slide-control" type="button" disabled={busy || !count} data-has-notes={hasNotes}
+        title={hasNotes ? "本页含演讲者备注" : undefined} onClick={onDetail}>展开本页</button>
       {onRefresh && <button className="slide-control" type="button" disabled={busy} onClick={onRefresh}><RefreshCw size={16} />刷新内容</button>}
       <button className="slide-control" type="button" onClick={presentation.leave}><Minimize size={16} />退出放映</button>
     </div>

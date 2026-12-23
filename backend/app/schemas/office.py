@@ -1,4 +1,5 @@
 """Strict, bounded document IR. No user-controlled paths, URLs to fetch, or templates."""
+import re
 from typing import Literal, Self
 from urllib.parse import urlsplit
 
@@ -6,6 +7,27 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationInfo, model_validat
 from .office_limits import OfficeLimits
 
 ID_PATTERN = r'^[a-zA-Z0-9_-]{1,64}$'
+
+
+# XML 1.0 excludes these characters, but permits tabs, CR and LF.
+_INVALID_XML = re.compile(r'[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff]+')
+
+
+def _display_text(text: str) -> str:
+    def separator(match: re.Match[str]) -> str:
+        # Keep a word boundary without doubling existing whitespace.
+        before, after = match.span()
+        if (before and text[before - 1].isspace()) or text[after:after + 1].isspace():
+            return ''
+        return ' '
+    return _INVALID_XML.sub(separator, text)
+
+
+def _require_xml(text: str, area: str, first_line: int) -> None:
+    if match := _INVALID_XML.search(text):
+        line = first_line + text.count('\n', 0, match.start())
+        point = ord(match.group()[0])
+        raise ValueError(f'{area}第 {line} 行含 Office 不支持的控制字符 U+{point:04X}，请检查原文后重试')
 
 
 class OfficeModel(BaseModel):
@@ -22,6 +44,15 @@ class OfficeRun(OfficeModel):
     strike: bool = False
     code: bool = False
     href: str | None = Field(None, max_length=2048)
+
+    def normalize_for_office(self, line: int) -> None:
+        if self.href:
+            _require_xml(self.href, '链接所在内容块起始', line)
+        if self.text and self.code:
+            _require_xml(self.text, '行内代码所在内容块起始', line)
+        elif self.text:
+            self.text = _display_text(self.text)
+        self.alt = _display_text(self.alt)
 
     @model_validator(mode='after')
     def valid_run(self) -> Self:
@@ -98,7 +129,7 @@ class OfficeMetadata(OfficeModel):
 
 
 class OfficeRequest(OfficeModel):
-    template: Literal['aibs-v1'] = 'aibs-v1'
+    template: Literal['aibs-v1', 'aibs-v1-paged-code'] = 'aibs-v1'
     source: OfficeSource
     metadata: OfficeMetadata = Field(default_factory=OfficeMetadata)
 
@@ -123,14 +154,26 @@ class OfficeRequest(OfficeModel):
         if encoded > limits.max_total_bytes:
             raise ValueError(f'素材总编码 {encoded:,} 字节超过上限 {limits.max_total_bytes / 1_000_000:g} MB，请压缩图片或拆分文档')
         if not size and not references: raise ValueError('没有可导出的内容')
-        def check(value):
-            if isinstance(value, str):
-                if any((ord(c) < 32 and c not in '\n\t\r') or 0xD800 <= ord(c) <= 0xDFFF or ord(c) in (0xFFFE, 0xFFFF) for c in value):
-                    raise ValueError('内容包含 Office 不支持的控制字符')
-            elif isinstance(value, dict):
-                for key, item in value.items():
-                    if key != 'data': check(item)
-            elif isinstance(value, list):
-                for item in value: check(item)
-        check(self.model_dump())
+        # Only normalize display fields on the Office request, never Markdown or executable text.
+        for block in blocks:
+            line = block.sourceStart + 1
+            _require_xml(block.language, '代码语言', line)
+            if block.type == 'code' and block.language.lower() != 'notes':
+                _require_xml(block.text, '代码块', line + 1)  # sourceStart is the opening fence
+            else:
+                block.text = _display_text(block.text)
+            block.alt = _display_text(block.alt)
+            block.prefix = _display_text(block.prefix)
+            for run in block.runs:
+                run.normalize_for_office(line)
+            for offset, row in enumerate(block.rows):
+                # Markdown separator follows the header.
+                for cell in row:
+                    for run in cell:
+                        run.normalize_for_office(line + offset + int(offset > 0))
+        for asset in assets:
+            asset.alt = _display_text(asset.alt)
+        self.metadata.subtitle = _display_text(self.metadata.subtitle)
+        self.metadata.version = _display_text(self.metadata.version)
+        self.metadata.footer = _display_text(self.metadata.footer)
         return self

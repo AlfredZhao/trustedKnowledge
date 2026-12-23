@@ -163,6 +163,12 @@ export function markdownToHtml(markdown: string, options: MarkdownRenderOptions 
     }
 
     const trimmedLine = line.trim();
+    // Presentation instructions are not prose. Fenced examples above stay literal.
+    if (/^<!--\s*(?:columns|column|endcolumns|page|endpage)\b.*?-->$/i.test(trimmedLine)) {
+      flushParagraph();
+      flushList();
+      continue;
+    }
     const mathBlockOpeningDelimiter = getMathBlockOpeningDelimiter(trimmedLine);
     if (mathBlockOpeningDelimiter) {
       flushParagraph();

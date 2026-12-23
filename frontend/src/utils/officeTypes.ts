@@ -11,7 +11,7 @@ export interface OfficeLimits {
   max_body_bytes: number; max_output_bytes: number; max_job_seconds: number; client_timeout_seconds: number;
 }
 export interface OfficeMetadata { subtitle: string; version: string; footer: string; }
-export interface OfficePayload { template: "aibs-v1"; source: OfficeSource; metadata: OfficeMetadata; }
+export interface OfficePayload { template: "aibs-v1" | "aibs-v1-paged-code"; source: OfficeSource; metadata: OfficeMetadata; }
 export interface OfficeElement {
   name: string; kind: "text" | "image" | "table" | "rule"; block: string | null;
   x: number; y: number; w: number; h: number; size?: number; bold?: boolean; code?: boolean; quote?: boolean;

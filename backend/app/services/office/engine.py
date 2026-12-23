@@ -14,6 +14,7 @@ import html
 import json
 import re
 from pathlib import Path
+from typing import NamedTuple
 from zoneinfo import ZoneInfo
 
 from PIL import ImageFont
@@ -98,13 +99,56 @@ class Metrics:
         return result
 
 
-TAKEAWAY = re.compile(r'^\s*(?:(?:核心结论|结论|总结|建议|要点|提示|注意事项|关键发现|Takeaway|Summary)\s*[:：]|建议(?:把|将|优先|采用))', re.I)
+TAKEAWAY = re.compile(r'^\s*(?:(?:核心结论|主要结论|结论|总结|建议|要点|提示|注意事项|关键发现|Takeaway|Summary|Conclusion)\s*[:：]|建议(?:把|将|优先|采用))', re.I)
 MEASURE = re.compile(r'[^:：\n]{1,14}[:：] *(?P<value>[+−-]?\d[\d,]*(?:\.\d+)? *(?:%|％|倍|×|ms|s|秒|分钟|小时|天|万|亿|元|个|次|条|GB|MB|TB|QPS|TPS)?) *', re.I)
 
 
 def plain_paragraph(block):
     return (block['type'] == 'paragraph' and not block.get('list') and not block.get('prefix')
             and not any('asset' in r for r in block['runs']))
+
+
+def speaker_note(block):
+    return block['type'] == 'code' and block.get('language', '').lower() == 'notes'
+
+
+def code_label(block):
+    language = ' '.join(block.get('language', '').split()).upper() or 'CODE'
+    count = block['text'].count('\n') + 1
+    return f"{language} · {count} 行"
+
+
+def code_columns(line):
+    # Reserve two monospace cells for CJK and fallback glyphs.
+    return sum(1 if c.isascii() else 2 for c in line.expandtabs(4))
+
+
+def break_count(text, lines, pos, count):
+    """Split the measured range at punctuation without discarding either side."""
+    remaining = len(lines) - pos
+    if count >= remaining:
+        return remaining
+    if remaining - count == 1 and count >= 3:
+        count -= 1
+    last = pos + count - 1
+    end = lines[last][1]
+    start = lines[max(pos, last - 1)][0]
+    # Look a character ahead so a dot in a version or identifier is not a stop.
+    stops = [m.end() for m in re.finditer(r'[。！？；]|[.!?;](?=\s)', text[start:end+1])
+             if start + m.end() <= end]
+    cut = start + stops[-1] if stops else end
+    if not stops and end < len(text) and re.match(r'[\w.-]', text[end], re.ASCII):
+        token = re.search(r'[\w.-]+$', text[lines[last][0]:end], re.ASCII)
+        if token and token.start():
+            cut = lines[last][0] + token.start()
+    if cut < end:
+        i = last if cut > lines[last][0] else last - 1
+        if i > pos:
+            a, b = lines[i]
+            if cut < b:
+                lines[i:i+1] = [(a, cut), (cut, b)]
+            return i - pos + 1
+    return count
 
 
 def label_bounds(text, cut):
@@ -133,9 +177,96 @@ def sequential(items):
     return all(int(b['prefix'][:-2]) == start + i for i, b in enumerate(items))
 
 
+def layout_groups(blocks):
+    """Layout markers use the existing non-printing break IR; a plain break is a slide."""
+    groups, pages = {}, {}
+    start = middle = page_start = None
+    for i, block in enumerate(blocks):
+        if block['type'] != 'break':
+            continue
+        token = block.get('text', '')
+        line = block.get('sourceStart', 0) + 1
+        if token in ('page', 'endpage'):
+            if start is not None:
+                raise ValueError(f'第 {line} 行：单页标记不能放在双栏内部，请先结束双栏。')
+            if token == 'page':
+                if page_start is not None:
+                    raise ValueError(f'第 {line} 行：单页布局不能嵌套。')
+                page_start = i
+            else:
+                if page_start is None:
+                    raise ValueError(f'第 {line} 行：endpage 缺少对应的 page。')
+                content = blocks[page_start+1:i]
+                if not any(b['type'] != 'break' and not speaker_note(b) for b in content):
+                    raise ValueError(f'第 {line} 行：单页布局需要可见内容。')
+                for b in content[1:]:
+                    if b['type'] == 'heading' and b['level'] <= 2:
+                        raise ValueError(f"第 {b.get('sourceStart', 0)+1} 行：单页内仅开头可用一级或二级标题，子标题请用 ###。")
+                pages[page_start] = i
+                page_start = None
+            continue
+        if not token:
+            if page_start is not None:
+                raise ValueError(f'第 {line} 行：单页布局内不能使用 slide 分页。')
+            if start is not None:
+                raise ValueError(f'第 {line} 行：双栏内不能分页，请先用 endcolumns 结束双栏。')
+            continue
+        if token.startswith(('page', 'endpage')):
+            raise ValueError(f'第 {line} 行：单页指令仅支持 page 或 endpage。')
+        if match := re.fullmatch(r'columns(?:\s*:\s*([0-9]{2})\s*/\s*([0-9]{2}))?', token):
+            if start is not None:
+                raise ValueError(f'第 {line} 行：双栏不能嵌套。')
+            left, right = map(int, match.groups('50'))
+            if left + right != 100 or min(left, right) < 30:
+                raise ValueError(f'第 {line} 行：双栏宽度之和须为 100，每栏至少 30，例如 columns: 55/45。')
+            start = i
+        elif token == 'column':
+            if start is None or middle is not None:
+                raise ValueError(f'第 {line} 行：column 必须在双栏内且只能出现一次。')
+            middle = i
+        elif token == 'endcolumns':
+            if start is None or middle is None:
+                raise ValueError(f'第 {line} 行：endcolumns 前需依次提供 columns 和 column。')
+            if middle == start + 1 or i == middle + 1:
+                raise ValueError(f'第 {line} 行：左右两栏都需要内容。')
+            groups[start] = (middle, i, left / 100)
+            start = middle = None
+        else:
+            raise ValueError(f'第 {line} 行：双栏指令错误，请使用 columns 或 columns: 55/45。')
+    if start is not None:
+        line = blocks[start].get('sourceStart', 0) + 1
+        raise ValueError(f'第 {line} 行开始的双栏缺少 endcolumns。')
+    if page_start is not None:
+        line = blocks[page_start].get('sourceStart', 0) + 1
+        raise ValueError(f'第 {line} 行开始的单页布局缺少 endpage。')
+    return groups, pages
+
+
+COLUMN_GAP = 18
+
+
+class ColumnPlan(NamedTuple):
+    width: float
+    items: list[tuple[dict, list[dict] | None, float]]
+    fixed: float
+    minimum: float
+    preferred: float
+    media_heights: list[float]
+
+
+class LayoutOverflow(ValueError):
+    """Retryable space constraint, distinct from invalid markup."""
+
+
 class Planner:
-    def __init__(self, source: dict, profile: dict, metrics: Metrics):
+    def __init__(self, source: dict, profile: dict, metrics: Metrics, *, paged_code=False):
         self.source, self.profile, self.metrics = source, profile, metrics
+        self.paged_code = paged_code
+        self.single = False
+        self.tight = False
+        self.takeaway_size = 19
+        self.code_windows = set()
+        self.column_pages = set()
         self.assets = {asset["id"]: asset for asset in source["assets"]}
         self.pages: list[dict] = []
         self.title = "Markdown 文档"
@@ -143,6 +274,8 @@ class Planner:
         self.y = 0.0
         self.box = [value * 72 for value in profile["pptx"]["body_inches"]]
         self.sequence = 0
+        self.continuations = set()
+        self.blocks = {b['id']: b for b in source['blocks']}
         # Persists across automatic continuation pages; reset only for a new H2.
         self.section_has_subsection = False
 
@@ -185,7 +318,9 @@ class Planner:
             return self.heading(runs, width, height, sizes, max_lines, label, prefer_main_title=False)
         raise ValueError(f'{label}过长：已尝试自动换行及缩小至 {min(sizes)} pt，仍超出 {max_lines} 行的安全区域。请缩短标题或拆分章节；不会截断原文。')
 
-    def new_page(self, title: str | None = None, block: str | None = None, runs=None):
+    def new_page(self, title: str | None = None, block: str | None = None, runs=None, *, topic=False):
+        if self.single and len(self.pages) >= 2:
+            raise LayoutOverflow('单页内容过多')
         if len(self.pages) >= 160:
             raise ValueError('幻灯片超过 160 页，请拆分文档后导出。')
         if title is not None:
@@ -193,6 +328,8 @@ class Planner:
         display = self.title
         title_runs = runs if runs is not None else [{"text": display}]
         heading = self.heading(title_runs, 11.67 * 72, 94, (32, 30, 28, 26, 24), 2, '章节标题')
+        if self.page is not None and title is None and not topic:
+            self.continuations.add(len(self.pages))
         self.page = {"layout": "content", "title": display, "elements": []}
         self.pages.append(self.page)
         self.add({"kind": "text", "block": block, "x": .84 * 72, "y": .2 * 72, "w": 11.67 * 72,
@@ -210,9 +347,34 @@ class Planner:
 
     def room(self, height: float):
         if height > self.box[3] + .01:
-            raise ValueError("An indivisible element exceeds the slide body; manual layout required")
+            raise LayoutOverflow("An indivisible element exceeds the slide body; manual layout required")
         if self.page is None or self.y + height > self.box[1] + self.box[3]:
             self.new_page()
+
+    def body_lines(self, runs, width, size):
+        # ASCII identifiers use a fixed-pitch face in both output formats.
+        # Keep the original offsets for slicing, including mixed Chinese/code runs.
+        if not any(r.get('code') for r in runs):
+            return self.metrics.lines(text_of(runs), width, size)
+        lines, start, used, i = [], 0, 0, 0
+        for run in runs:
+            for char in run['text']:
+                if char == '\n':
+                    lines.append((start, i + 1))
+                    start, used = i + 1, 0
+                else:
+                    if run.get('code') and char == '\t':
+                        advance = size * .64 * 4
+                    else:
+                        advance = size * .64 if run.get('code') and ' ' <= char <= '~' else self.metrics.width(char, size)
+                    if used + advance > width and i > start:
+                        lines.append((start, i))
+                        start, used = i, 0
+                    used += advance
+                i += 1
+        if i > start or not lines:
+            lines.append((start, i))
+        return lines
 
     def paragraph(self, block: dict, runs: list[dict], size: float, code=False):
         if any("asset" in run for run in runs):
@@ -224,19 +386,24 @@ class Planner:
         list_indent = min(block.get('listLevel', 0), 5) * 22 if block.get('list') else 0
         x, width = self.box[0] + list_indent, self.box[2] - list_indent
         # Account for frame margins and avoid consuming the footer's safety zone.
-        lines = self.metrics.lines(text, width - 14, size)
+        measure = [{'text': text, 'code': True}] if code else runs
+        lines = self.body_lines(measure, width - 14, size)
         position = 0
         while position < len(lines):
-            self.room(line_height + 8)
+            self.room(line_height * (1 if code else min(2, len(lines) - position)) + 8)
             available = int((self.box[1] + self.box[3] - self.y - 8) // line_height)
             count = max(1, min(available, len(lines) - position))
+            if not code:
+                count = break_count(text, lines, position, count)
             end = lines[position + count - 1][1]
             chunk = slice_runs(runs, lines[position][0], end)
             height = count * line_height + 8
             self.add({"kind": "text", "block": block["id"], "x": x, "y": self.y, "w": width, "h": height,
                       "size": size, "code": code, "quote": block.get("quote", False), "runs": chunk})
-            self.y += height + 8
+            self.y += height + (3 if self.tight else 8)
             position += count
+            if position < len(lines):
+                self.new_page()
 
     def inline_graphics(self, block, runs, size):
         # Lay out native text fragments and embedded formula pictures in reading order.
@@ -287,20 +454,289 @@ class Planner:
         # Specialized layouts are optional: don't push an H3 onto a page by itself.
         return height <= self.box[3] and (self.page is None or self.y + height <= self.box[1] + self.box[3])
 
-    def takeaway(self, block):
-        if not plain_paragraph(block):
+    def code_window(self, index):
+        """One interactive viewport on the web, an editable excerpt plus notes in PPT."""
+        if self.paged_code:
             return False
-        text = text_of(block['runs'])
-        if not TAKEAWAY.match(text):
+        blocks = self.source['blocks']
+        block = blocks[index]
+        lines = block['text'].split('\n')
+        left, top, width, height = self.box
+        size = self.profile['pptx']['code_pt']
+        available = height if self.page is None else top + height - self.y
+        # Leave room for a concise explanation or conclusion after this example.
+        reserve = 0
+        following = next((b for b in blocks[index+1:] if not speaker_note(b)), None)
+        if following and plain_paragraph(following):
+            text = text_of(following['runs'])
+            if TAKEAWAY.match(text):
+                reserve = self.panel_height(text, width - 10, 19) + 10
+            elif len(text) < 60:
+                body = self.profile['pptx']['body_pt']
+                reserve = len(self.body_lines(following['runs'], width - 14, body)) * body * 1.4 + 18
+        minimum = 156
+        if reserve > 122:
+            reserve = 0
+        natural = len(lines) * size * 1.4 + 8
+        wide = any(code_columns(line) * size * .64 > width - 16 for line in lines)
+        if self.tight and following and natural > minimum:
+            wide = True  # A scrollable projection can free room for the rest of a locked page.
+        if not wide and natural <= available - reserve:
             return False
-        h = self.panel_height(text, self.box[2] - 6, 19)
-        if h > 80 or not self.fits_here(h):
+        if not wide and natural <= minimum:
+            self.room(natural + reserve)
             return False
+        if available < minimum:
+            self.room(minimum)
+            available = height
+        if available < minimum + reserve:
+            reserve = 0
+        h = min(available - reserve, max(minimum, natural + 70))
+        if self.tight and following:
+            h = minimum
         self.room(h)
-        self.add({'kind': 'rule', 'block': None, 'x': self.box[0], 'y': self.y, 'w': 5, 'h': h}, 'accent')
-        self.panel(block, 'takeaway', block['runs'], self.box[0] + 5, self.y, self.box[2] - 5, h, 19, bold=True)
-        self.y += h + 12
+        self.place_code_window(block, left, self.y, width, h)
+        self.y += h + 10
         return True
+
+    def place_code_window(self, block, x, y, width, h):
+        # The static PPT projection must fit even a 30% column. Full text lives in notes.
+        lines = block['text'].split('\n')
+        font = min(15, self.profile['pptx']['code_pt'])
+        count = int((h - 22) / (font * 1.4)) - 2
+        cells = int((width - 36) / (font * .67))
+
+        def clip(value, limit):
+            if code_columns(value) <= limit:
+                return value
+            used = 0
+            for j, char in enumerate(value):
+                used += 1 if char.isascii() else 2
+                if used > limit - 2:
+                    return value[:j] + '…'
+            return value
+
+        excerpt = [f'{n:>3}  ' + clip(line.expandtabs(4), cells - 7)
+                   for n, line in enumerate(lines[:count], 1)]
+        hint = '代码预览 · 完整源码见本页演讲者备注' if cells >= 40 else '完整源码见备注'
+        runs = [{'text': clip(code_label(block), cells) + '\n', 'bold': True},
+                {'text': '\n'.join(excerpt)}, {'text': '\n' + hint, 'bold': True}]
+        self.panel(block, 'code-window', runs, x, y, width, h, font, code=True, nowrap=True)
+        self.code_windows.add(block['id'])
+
+    def measure_column(self, blocks, width):
+        items = []
+        media = []
+        for b in blocks:
+            line = b.get('sourceStart', 0) + 1
+            kind = b['type']
+            if kind in ('code', 'graphic'):
+                if speaker_note(b):
+                    raise ValueError(f'第 {line} 行：请将 notes 备注放到 endcolumns 后。')
+                if kind == 'code' and b.get('language') == 'mermaid':
+                    continue  # Companion source for the preceding graphic, attached as notes.
+                media.append(kind)
+                if len(media) > 2 or (len(media) > 1 and 'code' in media):
+                    raise ValueError(f'第 {line} 行：每栏最多放一段代码或两张图片。')
+                items.append((b, None, 0))
+            elif kind in ('heading', 'paragraph'):
+                if kind == 'heading' and b['level'] < 3:
+                    raise ValueError(f'第 {line} 行：栏内标题请使用 ### 或 ####。')
+                if any(r.get('asset') for r in b['runs']):
+                    raise ValueError(f'第 {line} 行：双栏内图片或公式请独占一行。')
+                runs = ([{'text': b['prefix']}] if b.get('prefix') else []) + b['runs']
+                height = len(self.body_lines(runs, width - 36, 17)) * 17 * 1.4 + 22
+                items.append((b, runs, height))
+            else:
+                raise ValueError(f'第 {line} 行：双栏仅支持标题、文字、列表、代码和图片。')
+        if not items:
+            raise ValueError('双栏内缺少可显示内容。')
+        fixed = sum(h for _, _, h in items) + 8 * (len(items) - 1)
+        minimum = fixed + len(media) * (156 if 'code' in media else 96)
+        # Code needs room for the toolbar, footer, and visible lines. For images
+        # prefer their aspect-fit height, not a full-height slot on an empty page.
+        natural = []
+        for b, runs, _ in items:
+            if runs is not None:
+                continue
+            if b['type'] == 'code':
+                natural.append(78 + 22 * (b['text'].count('\n') + 1))
+            else:
+                asset = self.assets[b['asset']]
+                natural.append(width * asset['height'] / asset['width'])
+        preferred = max(minimum, fixed + sum(natural))
+        return ColumnPlan(width, items, fixed, minimum, preferred, natural)
+
+    def column_plan(self, index, middle, end, ratio):
+        blocks = self.source['blocks']
+        usable = self.box[2] - COLUMN_GAP
+        widths = [usable * ratio, usable * (1 - ratio)]
+        sides = [blocks[index+1:middle], blocks[middle+1:end]]
+        return [self.measure_column(side, w) for side, w in zip(sides, widths)]
+
+    def column_following_height(self, end, plans):
+        """Reserve one adjacent block, never looking through an explicit slide break."""
+        blocks = self.source['blocks']
+        i = end + 1
+        while i < len(blocks) and speaker_note(blocks[i]):
+            i += 1
+        if i >= len(blocks):
+            return 0
+        if i in plans:
+            return max(side.minimum for side in plans[i])
+        following = blocks[i]
+        width = self.box[2]
+        if plain_paragraph(following):
+            runs = following['runs']
+            text = text_of(runs)
+            if TAKEAWAY.match(text):
+                return len(self.body_lines(runs, width - 46, 19)) * 19 * 1.4 + 23
+            if not following.get('quote') and len(text) >= 60 and (
+                    len(text) >= 150 or self.metrics.width(text, 20) >= width * 1.45):
+                return len(self.body_lines(runs, width - 46, 20)) * 28 + 23
+            size = self.profile['pptx']['body_pt']
+            return len(self.body_lines(runs, width - 14, size)) * size * 1.4 + 9
+        if following['type'] == 'graphic':
+            asset = self.assets[following['asset']]
+            limit = 80 if asset['kind'] == 'formula' else 148
+            return min(limit, width * asset['height'] / asset['width']) + 26
+        return 0
+
+    def columns(self, index, end, plans):
+        blocks = self.source['blocks']
+        x, top, _, height = self.box
+        sides = plans[index]
+        minimum = max(side.minimum for side in sides)
+        preferred = max(side.preferred for side in sides)
+        if minimum > height:
+            line = blocks[index].get('sourceStart', 0) + 1
+            raise LayoutOverflow(f'第 {line} 行开始的双栏内容过高，请缩短文字、调整栏宽或拆成两页。')
+        if self.page is None or top + height - self.y < minimum:
+            self.new_page(topic=True)
+        self.column_pages.add(len(self.pages) - 1)
+        available = top + height - self.y
+        reserve = self.column_following_height(end, plans)
+        if reserve and minimum + 12 + reserve <= available:
+            available -= 12 + reserve
+        group_height = min(preferred, available)
+        if self.tight and end + 1 < len(blocks):
+            group_height = minimum
+        for w, items, fixed, _, _, natural in sides:
+            y = self.y
+            # Keep two pictures proportional while preserving a readable minimum.
+            picture_space = group_height - fixed
+            if len(natural) == 2:
+                first = min(picture_space - 96, max(96, picture_space * natural[0] / sum(natural)))
+                slots = iter((first, picture_space - first))
+            else:
+                slots = iter((picture_space,))
+            for b, runs, h in items:
+                if runs is not None:
+                    title = b['type'] == 'heading'
+                    self.panel(b, 'column-title' if title else 'column-body', runs,
+                               x, y, w, h, 17, bold=title)
+                elif b['type'] == 'code':
+                    h = next(slots)
+                    self.place_code_window(b, x, y, w, h)
+                else:
+                    h = next(slots)
+                    asset = self.assets[b['asset']]
+                    scale = min(w / asset['width'], h / asset['height'])
+                    iw, ih = asset['width'] * scale, asset['height'] * scale
+                    self.add({'kind': 'image', 'block': b['id'], 'asset': asset['id'],
+                              'x': x + (w - iw) / 2, 'y': y + (h - ih) / 2,
+                              'w': iw, 'h': ih}, 'column-image')
+                y += h + 8
+            x += w + COLUMN_GAP
+        self.y += group_height + (6 if self.tight else 12)
+
+    def expand_demo_images(self, page):
+        """Try using the title band on the image side of a dedicated demo page."""
+        title, *body = page['elements']
+        pictures = []
+        while body and body[-1]['name'].endswith(':column-image'):
+            pictures.insert(0, body.pop())
+        if len(body) not in (1, 2) or len(pictures) not in (1, 2):
+            return
+        window = body[-1]
+        if not window['name'].endswith(':code-window') or window['x'] != self.box[0]:
+            return
+        if not all(p['name'].endswith(':column-image') and p['x'] >= window['x'] + window['w']
+                   and self.assets[p['asset']].get('kind') == 'image' for p in pictures):
+            return
+        left = window['w']
+        subtitle = body[0] if len(body) == 2 else None
+        if subtitle:
+            block = self.blocks.get(subtitle['block'], {})
+            if (block.get('type') != 'heading' or block['level'] not in (3, 4)
+                    or subtitle['y'] + subtitle['h'] > window['y']
+                    or len(self.body_lines(subtitle['runs'], left - 36, subtitle['size'])) > 1):
+                return
+        # Compare actual rendered widths, not the declared column split. A wide
+        # screenshot already filling its column gains nothing by moving the title.
+        x = window['x'] + left + COLUMN_GAP
+        right_width = self.box[0] + self.box[2] - x
+        y = title['y'] + 6
+        bottom = self.box[1] + self.box[3]
+        gap = 14 if len(pictures) == 2 else 0
+        ratios = [self.assets[p['asset']]['height'] / self.assets[p['asset']]['width'] for p in pictures]
+        width = min(right_width, (bottom - y - gap) / sum(ratios))
+        gain = 1.04 if len(pictures) == 1 else 1.12
+        if any(width < p['w'] * gain or width * ratio < 96 for p, ratio in zip(pictures, ratios)):
+            return
+        try:
+            heading = self.heading(title['runs'], left, self.box[1] - title['y'] - 8,
+                                   (32, 30, 28, 26, 24), 1, '演示页标题')
+        except ValueError:
+            return  # Keep the full-width title and original stack intact.
+        title.update(heading, w=left)
+        if subtitle:
+            subtitle['w'] = left
+        x += (right_width - width) / 2
+        if len(pictures) == 1:
+            # Lift only as far as necessary, keeping the screenshot aligned with the code.
+            y = max(y, window['y'] + window['h'] - width * ratios[0])
+        else:
+            y += (bottom - y - gap - width * sum(ratios)) / 2
+        for picture, ratio in zip(pictures, ratios):
+            h = width * ratio
+            picture.update(x=x, y=y, w=width, h=h)
+            y += h + gap
+
+    def snippet_layout(self, code, note):
+        """Use measured CJK advances plus fixed-pitch ASCII, including tree indentation."""
+        source = code['text']
+        if len(source) > 800:
+            return None
+        lines = source.split('\n')
+        tree = sum(bool(re.match(r'^[\s│┃|]*(?:[├└┌┝┗┣][─━]|[+|`]-)', line)) for line in lines) >= 2
+        if len(lines) > 11:
+            return None
+        size = self.profile['pptx']['code_pt']
+        if not tree:
+            cw = self.box[2] * .58
+            if any(max(self.metrics.width(line, size), code_columns(line) * size * .66) > cw - 36 for line in lines):
+                return None
+            nw = self.box[2] - cw - 16
+            h = max(112, len(lines) * size * 1.4 + 22, self.panel_height(text_of(note['runs']), nw, 19))
+            return (cw, nw, h, size) if h <= 260 and self.fits_here(h) else None
+
+        # Do not replace the source or convert the diagram to an image. Reserve
+        # at least one em for non-ASCII fallback glyphs, not two ASCII cells.
+        usable = self.box[2] - 16
+        for font in (size, 15):
+            needed = max(sum(font * .64 if ch.isascii() else max(font, self.metrics.width(ch, font))
+                             for ch in line.expandtabs(4)) for line in lines) + 36
+            for share in (.50, .55, .60, .65):
+                cw = usable * share
+                if cw < needed:
+                    continue
+                nw = usable - cw
+                note_lines = len(self.body_lines(note['runs'], nw - 36, 19))
+                h = max(112, len(lines) * font * 1.4 + 22, note_lines * 19 * 1.4 + 22)
+                if h <= 260 and self.fits_here(h):
+                    return cw, nw, h, font
+        return None
 
     def code_explanation(self, index):
         pair = self.source['blocks'][index:index+2]
@@ -308,20 +744,16 @@ class Planner:
             return False
         code, note = pair if pair[0]['type'] == 'code' else reversed(pair)
         # A screenshot paired with either block takes precedence.
-        if (not plain_paragraph(note) or code.get('language') == 'mermaid'
+        if (not plain_paragraph(note) or code.get('language') == 'mermaid' or speaker_note(code)
                 or not code.get('text', '').strip() or self.text_graphic_group(index + 1)):
             return False
         text = text_of(note['runs'])
         if not text.strip() or len(text) > 160 or TAKEAWAY.match(text):
             return False
-        cw = self.box[2] * .58
-        nw = self.box[2] - cw - 16
-        size = self.profile['pptx']['code_pt']
-        if len(code['text']) > 800 or any(self.metrics.width(line, size) > cw - 36 for line in code['text'].splitlines()):
+        layout = self.snippet_layout(code, note)
+        if not layout:
             return False
-        h = max(112, (code['text'].count('\n') + 1) * size * 1.4 + 22, self.panel_height(text, nw, 19))
-        if h > 260 or not self.fits_here(h):
-            return False
+        cw, nw, h, size = layout
         self.room(h)
         x = self.box[0]
         for part in pair:
@@ -364,20 +796,20 @@ class Planner:
         self.y += h + 12
         return True
 
-    def prose(self, index):
+    def prose(self, index, takeaway=False):
         """Keep short paragraphs and specialized content on their existing paths."""
         blocks = self.source['blocks']
         block = blocks[index]
-        if not plain_paragraph(block) or block.get('quote'):
+        if not plain_paragraph(block) or (block.get('quote') and not takeaway):
             return False
         text = text_of(block['runs'])
         left, top, width, height = self.box
-        if len(text) < 60 or (len(text) < 150 and self.metrics.width(text, 20) < width * 1.45):
+        if not takeaway and (len(text) < 60 or (len(text) < 150 and self.metrics.width(text, 20) < width * 1.45)):
             return False
         lead = index == 0 or blocks[index-1]['type'] == 'heading'
-        size = 21 if lead else 20
+        size = self.takeaway_size if takeaway else min(self.profile['pptx']['body_pt'], 21 if lead else 20)
         line_h = size * 1.4
-        lines = self.metrics.lines(text, width - 46, size)
+        lines = self.body_lines(block['runs'], width - 46, size)
         pos = 0
         while pos < len(lines):
             remaining = len(lines) - pos
@@ -387,20 +819,22 @@ class Planner:
                 self.room(whole)
             self.room(min(2, remaining) * line_h + 22)
             count = min(remaining, int((top + height - self.y - 22) // line_h))
-            if remaining - count == 1 and count >= 3:
-                count -= 1
+            count = break_count(text, lines, pos, count)
             h = count * line_h + 22
             chunk = slice_runs(block['runs'], lines[pos][0], lines[pos + count - 1][1])
-            intro = lead and not pos
+            intro = takeaway or (lead and not pos)
             if intro:
                 self.rail(left, self.y, h)
             else:
                 self.rail(left, self.y, 1, width, 'guide')
             offset, border = (4, 0) if intro else (0, 1)
-            self.panel(block, 'prose-lead' if intro else 'prose', chunk,
-                       left + offset, self.y + border, width - offset, h - border, size)
-            self.y += h + 12
+            role = 'takeaway' if takeaway else 'prose-lead' if intro else 'prose'
+            self.panel(block, role, chunk, left + offset, self.y + border,
+                       width - offset, h - border, size, bold=takeaway)
+            self.y += h + (6 if self.tight else 12)
             pos += count
+            if pos < len(lines):
+                self.new_page()
         return True
 
     def heading_cards(self, index):
@@ -733,14 +1167,18 @@ class Planner:
         index = start
         if kind == 'code':
             block = blocks[index]
-            if block.get('language') == 'mermaid':
+            if block.get('language') == 'mermaid' or speaker_note(block):
+                return None
+            if any(code_columns(line) * self.profile['pptx']['code_pt'] * .64 > self.box[2] - 16
+                   for line in block['text'].splitlines()):
                 return None
             text_blocks.append(block)
             index += 1
         else:
             while index < len(blocks) and blocks[index]['type'] == 'paragraph' and len(text_blocks) < 5:
                 block = blocks[index]
-                if block.get('quote') or any('asset' in run for run in block.get('runs', [])):
+                if (block.get('quote') or any('asset' in run for run in block.get('runs', []))
+                        or (plain_paragraph(block) and TAKEAWAY.match(text_of(block['runs'])))):
                     return None
                 text_blocks.append(block)
                 index += 1
@@ -843,12 +1281,17 @@ class Planner:
             count = len(self.metrics.lines(following.get('prefix', '') + text_of(following['runs']), self.box[2] - 14, size))
             if count <= 3: reserve = count * size * 1.4 + 16
         maximum_h = min(self.box[3] - 26 - reserve, 80 if asset["kind"] == "formula" else self.box[3] - 26)
+        if self.tight and asset['kind'] != 'formula':
+            # Constrained pages may compact a screenshot, never crop it or hide it in notes.
+            maximum_h = min(maximum_h, 148 if following else max(148, self.box[1] + self.box[3] - self.y - 26))
         width, height = min(self.box[2], maximum_h * ratio), min(maximum_h, self.box[2] / ratio)
         # A regular screenshot may shrink moderately, but it must move to a fresh
         # slide rather than collapse into the small remainder beneath body text.
         if self.page is not None:
             remaining = self.box[1] + self.box[3] - self.y - 26 - reserve
             minimum_height = min(height, max(180, height * .72)) if asset['kind'] != 'formula' else height * .75
+            if len(self.pages) - 1 in self.column_pages:
+                minimum_height = min(minimum_height, 148)
             if minimum_height <= remaining < height:
                 height = remaining; width = height * ratio
         self.room(height + 26 + reserve)
@@ -856,7 +1299,66 @@ class Planner:
                   "y": self.y, "w": width, "h": height})
         self.y += height + 26
 
-    def table(self, block):
+    def table_dimensions(self, rows, size):
+        """Measure each glyph once; compare bounded column-width candidates by row height."""
+        count = len(rows[0])
+        width = self.box[2]
+        glyphs = {}
+        def advances(cell):
+            result = []
+            for run in cell:
+                for ch in run.get('text') or '':
+                    if ch == '\n':
+                        result.append(None)
+                    elif run.get('code') and ch.isascii():
+                        result.append(size * .64 * (4 if ch == '\t' else 1))
+                    else:
+                        if ch not in glyphs:
+                            glyphs[ch] = self.metrics.width(ch, size)
+                        result.append(glyphs[ch])
+            return result
+        columns = [[advances(cell) for cell in col] for col in zip(*rows)]
+        demand = [max(sum(v or 0 for v in cell) for cell in col) + 20 for col in columns]
+        equal = [width / count] * count
+        candidates = [equal]
+        if count == 3:
+            candidates += [[width * a / 100, width * b / 100, width * (100-a-b) / 100]
+                           for a in range(15, 61, 5) for b in range(15, 86-a, 5) if 100-a-b <= 60]
+        elif count == 2:
+            candidates += [[width * a / 100, width * (100-a) / 100] for a in range(15, 86, 5)]
+        if count > 1:
+            for floor in (84, 108):
+                weights = [max(0, min(w, width) - floor) for w in demand]
+                total = sum(weights)
+                if total:
+                    candidates.append([floor + (width - floor * count) * w / total for w in weights])
+        measured = {}
+        def lines(i, w):
+            key = i, w
+            if key not in measured:
+                counts = []
+                for cell in columns[i]:
+                    n, used = 1, 0
+                    for advance in cell:
+                        if advance is None:
+                            n, used = n + 1, 0
+                        elif used and used + advance > w - 20:
+                            n, used = n + 1, advance
+                        else:
+                            used += advance
+                    counts.append(n)
+                measured[key] = counts
+            return measured[key]
+        def score(widths):
+            counts = [lines(i, w) for i, w in enumerate(widths)]
+            heights = [max(row) for row in zip(*counts)]
+            return (sum(heights), max(heights), sum(map(sum, counts)),
+                    sum((a - b) ** 2 for a, b in zip(widths, equal)))
+        widths = min(candidates, key=score)
+        counts = zip(*(lines(i, w) for i, w in enumerate(widths)))
+        return widths, [max(row) * size * 1.4 for row in counts]
+
+    def table(self, block, following=None):
         rows = block["rows"]
         if not rows or not rows[0]:
             raise ValueError("Empty table")
@@ -867,28 +1369,47 @@ class Planner:
         size, count = self.profile["pptx"]["table_pt"], len(rows[0])
         if count > 6:
             raise ValueError("Proof supports at most 6 table columns; no silent shrinking")
-        widths = [self.box[2] / count] * count
-        if count == 3:
-            widths = [self.box[2] * .15, self.box[2] * .40, self.box[2] * .45]
-        heights = [max(len(self.metrics.lines(text_of(cell), widths[i] - 20, size)) for i, cell in enumerate(row)) * size * 1.4 + 14 for row in rows]
-        if any(h + heights[0] > self.box[3] for h in heights[1:]):
-            raise ValueError("A table row exceeds a slide; manual restructuring required")
+        widths, content = self.table_dimensions(rows, size)
+        left, top, width, body = self.box
+        gap = 6 if self.tight else 12
+        reserve = 0
+        if following and plain_paragraph(following) and TAKEAWAY.match(text_of(following['runs'])):
+            lines = self.body_lines(following['runs'], width - 46, self.takeaway_size)
+            if len(lines) <= 3:
+                reserve = gap + len(lines) * self.takeaway_size * 1.4 + 23
+        remaining = top + body - self.y if self.page else body
+        padding = 8 if self.tight else 14
+        if (sum(content) + padding * len(rows) + reserve > remaining
+                and sum(content) + 8 * len(rows) + reserve <= remaining):
+            padding = 8
+        heights = [h + padding for h in content]
+        if any(h + heights[0] > body for h in heights[1:]):
+            raise LayoutOverflow("A table row exceeds a slide; manual restructuring required")
         start = 1
-        while start < len(rows):
-            self.room(heights[0] + heights[start])
+        while True:
+            self.room(heights[0] + (heights[start] if start < len(rows) else 0))
             end, height = start, heights[0]
-            while end < len(rows) and self.y + height + heights[end] <= self.box[1] + self.box[3]:
-                height += heights[end]; end += 1
-            self.add({"kind": "table", "block": block["id"], "x": self.box[0], "y": self.y, "w": self.box[2], "h": height,
+            while end < len(rows) and self.y + height + heights[end] <= top + body + .001:
+                height += heights[end]
+                end += 1
+            if (end == len(rows) - 1 and end - start >= 3
+                    and heights[0] + heights[end-1] + heights[end] <= body):
+                end -= 1
+            # Give an unavoidable continuation data rows and a repeated header.
+            if reserve and end == len(rows) and self.y + height + reserve > top + body:
+                for move in (2, 1):
+                    if end - start >= move + 2 and heights[0] + sum(heights[-move:]) + reserve <= body:
+                        end -= move
+                        break
+            part = [heights[0], *heights[start:end]]
+            self.add({"kind": "table", "block": block["id"], "x": left, "y": self.y, "w": width, "h": sum(part),
                       "size": size, "rows": [rows[0], *rows[start:end]], "row_indices": [0, *range(start, end)],
-                      "widths": widths, "heights": [heights[0], *heights[start:end]]})
-            self.y += height + 12
+                      "widths": widths, "heights": part})
+            self.y += sum(part) + gap
+            if end == len(rows):
+                break
             start = end
-        if len(rows) == 1:
-            self.room(heights[0])
-            self.add({"kind": "table", "block": block["id"], "x": self.box[0], "y": self.y, "w": self.box[2], "h": heights[0],
-                      "size": size, "rows": rows, "row_indices": [0], "widths": widths, "heights": heights})
-            self.y += heights[0] + 12
+            self.new_page()
 
     def subsection_reserve(self, index: int) -> float:
         """Keep an H3 with the start of its own content instead of orphaning it."""
@@ -913,6 +1434,8 @@ class Planner:
             return max(text_height, image_height)
         for candidate in self.source['blocks'][index + 1:]:
             kind = candidate['type']
+            if speaker_note(candidate):
+                continue
             if kind == 'break' or (kind == 'heading' and candidate['level'] <= 3):
                 return 0
             if kind in ('paragraph', 'heading'):
@@ -920,19 +1443,199 @@ class Planner:
                 indent = min(candidate.get('listLevel', 0), 5) * 22 if candidate.get('list') else 0
                 return min(2, max(1, len(self.metrics.lines(text, self.box[2] - indent - 14, size)))) * size * 1.4 + 16
             if kind == 'code':
-                return size * 1.4 + 16
+                return size * 1.4 + 16 if self.paged_code else 156
             if kind == 'graphic':
                 return 120
             if kind == 'table':
                 return size * 1.4 + 28
         return 0
 
+    def page_bands(self, page):
+        """Keep overlapping boxes (cards, diagrams, accents) and source order intact."""
+        body = page['elements'][1:]
+        # A picture may be emitted after a whole column of text and start above it.
+        starts = [float('inf')] * (len(body) + 1)
+        for i in reversed(range(len(body))):
+            starts[i] = min(body[i]['y'], starts[i+1])
+        bands = []
+        first, bottom = 0, 0
+        for i, element in enumerate(body):
+            bottom = max(bottom, element['y'] + element['h'])
+            if bottom + .01 < starts[i+1]:
+                bands.append(body[first:i+1])
+                first = i + 1
+        return bands
+
+    def joined_bands(self, left, right):
+        """Undo an artificial paragraph split before trying to fit both halves."""
+        a, b = left[-1], right[0]
+        first, second = a[-1], b[-1]
+        block = self.blocks.get(first['block'])
+        if (block and plain_paragraph(block) and first['block'] == second['block']
+                and first['kind'] == second['kind'] == 'text' and not first.get('nowrap')
+                and all(e['kind'] == 'rule' for e in a[:-1] + b[:-1])):
+            height = first['h'] + second['h']
+            combined = [dict(e, h=height) if e['h'] == first['h'] else e for e in a[:-1]]
+            combined.append(dict(first, runs=first['runs'] + second['runs'], h=height))
+            return left[:-1] + [combined] + right[1:]
+        return left + right
+
+    def pack_bands(self, bands, gap, cap=None):
+        """Try a layout without mutating either page. Rich rows remain rigid."""
+        y = self.box[1]
+        result = []
+        for band in bands:
+            top = min(e['y'] for e in band)
+            row = [dict(e, y=y + (e['y'] - top)) for e in band]
+            text = [e for e in row if e['kind'] == 'text']
+            if cap and len(text) == 1 and all(e['kind'] in ('text', 'rule') for e in row):
+                item = text[0]
+                block = self.blocks.get(item['block'])
+                if block and plain_paragraph(block) and not item.get('nowrap'):
+                    size = min(item['size'], cap)
+                    panel = item['name'].endswith((':prose', ':prose-lead', ':takeaway'))
+                    lines = self.body_lines(item['runs'], item['w'] - (42 if panel else 14), size)
+                    h = len(lines) * size * 1.4 + (22 if panel else 8)
+                    if h < item['h']:
+                        for e in row:
+                            if e['kind'] == 'rule' and e['h'] == item['h']:
+                                e['h'] = h
+                        item.update(h=h, size=size)
+            bottom = max(e['y'] + e['h'] for e in row)
+            if bottom > self.box[1] + self.box[3] + .01:
+                return None
+            result.extend(row)
+            y = bottom + gap
+        return result
+
+    def rebalance(self):
+        """Only automatic breaks are negotiable. Merge a short tail or move whole rows."""
+        pages = []
+        for i, page in enumerate(self.pages):
+            if i not in self.continuations or i - 1 in self.column_pages or i in self.column_pages:
+                pages.append(page)
+                continue
+            previous = pages[-1]
+            left, right = self.page_bands(previous), self.page_bands(page)
+            if not left or not right:
+                pages.append(page)
+                continue
+            def extent(rows):
+                return max(e['y'] + e['h'] for e in rows[-1]) - self.box[1]
+            def heading(row):
+                return any(self.blocks.get(e['block'], {}).get('type') == 'heading' for e in row)
+            # A completed illustrated slide must not absorb the following lead-in.
+            if (any(e['kind'] == 'image' for row in left for e in row)
+                    or any(heading(row) for row in right)
+                    or (min(extent(left), extent(right)) > self.box[3] * .34
+                        and not heading(left[-1]))):
+                pages.append(page)
+                continue
+            joined = self.joined_bands(left, right)
+            for gap, cap in [(8, 22), (5, 22), (5, 21), (5, 20), (5, 19), (5, 18)]:
+                packed = self.pack_bands(joined, gap, cap)
+                if packed:
+                    previous['elements'][1:] = packed
+                    break
+            else:
+                # Never separate a heading from its first row, split a table again,
+                # or leave a conclusion as the only content on the second page.
+                rows = left + right
+                best = abs(extent(left) - extent(right))
+                for cut in range(1, len(rows)):
+                    if cut == len(left) or heading(rows[cut-1]) or heading(rows[cut]):
+                        continue
+                    if len(rows) - cut == 1 and any(e['name'].endswith(':takeaway') for e in rows[-1]):
+                        continue
+                    before = {e['block'] for e in rows[cut-1] if e['block']}
+                    if any(e['block'] in before for e in rows[cut]):
+                        continue
+                    a = self.pack_bands(rows[:cut], 8)
+                    b = self.pack_bands(rows[cut:], 8)
+                    if not a or not b:
+                        continue
+                    score = abs(extent([a]) - extent([b]))
+                    if score < best:
+                        previous['elements'][1:], page['elements'][1:] = a, b
+                        best = score
+                pages.append(page)
+        self.pages = pages
+
+    def attach_notes(self):
+        # Resolve against final positions, including the last fragment of a split block.
+        owners = {e['block']: page for page in self.pages for e in page['elements'] if e['block']}
+        owner = None
+        for block in self.source['blocks']:
+            if block['type'] == 'break' and not block.get('text'):
+                owner = None
+            elif speaker_note(block) or (block['type'] == 'code' and block.get('language') == 'mermaid'):
+                if owner is None:
+                    raise ValueError('请将备注放在对应页面的标题或正文之后。')
+                owner.setdefault('notes', []).append({'block': block['id'], 'text': block['text']})
+            elif block['id'] in owners:
+                owner = owners[block['id']]
+                if block['id'] in self.code_windows:
+                    owner.setdefault('notes', []).append({'block': block['id'], 'text': block['text']})
+
+    def single_page(self, start, end):
+        """Try isolated layouts. Only commit geometry and code notes from a successful trial."""
+        blocks = self.source['blocks']
+        content = blocks[start+1:end]
+        first = blocks[start].get('sourceStart', 0) + 1
+        last = blocks[end].get('sourceStart', 0) + 1
+        if content[0]['type'] == 'heading' and content[0]['level'] == 1:
+            content[0] = dict(content[0], level=2)
+        elif (self.page and len(self.page['elements']) == 1 and self.page['elements'][0]['block']
+              and not (content[0]['type'] == 'heading' and content[0]['level'] == 2)):
+            # An H2 immediately outside the wrapper still belongs to this page.
+            content.insert(0, self.blocks[self.page['elements'][0]['block']])
+            self.pages.pop()
+        if len(self.pages) >= 160:
+            raise ValueError('幻灯片超过 160 页，请拆分文档后导出。')
+        source = dict(self.source, blocks=content)
+        for tight, body, table, code, takeaway in (
+            (False, 22, 18, 16, 19), (True, 22, 18, 16, 19),
+            (True, 20, 17, 15, 18), (True, 18, 15, 14, 17),
+        ):
+            pptx = dict(self.profile['pptx'], body_pt=body, table_pt=table, code_pt=code)
+            trial = Planner(source, dict(self.profile, pptx=pptx), self.metrics,
+                            paged_code=self.paged_code and not tight)
+            trial.single, trial.tight = True, tight
+            trial.takeaway_size = takeaway
+            trial.title, trial.sequence = self.title, self.sequence
+            try:
+                pages = trial.build()
+            except LayoutOverflow:
+                continue
+            if len(pages) != 1:
+                continue
+            self.pages.append(pages[0])
+            self.title, self.sequence = trial.title, trial.sequence
+            self.code_windows.update(trial.code_windows)
+            self.page = None
+            self.section_has_subsection = False
+            return
+        raise ValueError(f'第 {first}～{last} 行的单页布局无法容纳全部内容。已尝试紧凑排版，请拆分页面、精简正文或将补充说明移至备注。')
+
     def build(self):
+        groups, singles = layout_groups(self.source['blocks'])
+        enclosed = {j for i, end in singles.items() for j in range(i+1, end)}
+        plans = {i: self.column_plan(i, *group) for i, group in groups.items() if i not in enclosed}
         consumed = set()
         for index, block in enumerate(self.source["blocks"]):
             if block['id'] in consumed:
                 continue
             kind = block["type"]
+            if index in singles:
+                end = singles[index]
+                self.single_page(index, end)
+                consumed.update(b['id'] for b in self.source['blocks'][index+1:end+1])
+                continue
+            if index in groups:
+                _, end, _ = groups[index]
+                self.columns(index, end, plans)
+                consumed.update(b['id'] for b in self.source['blocks'][index+1:end+1])
+                continue
             if index == 0 and kind == "heading" and block["level"] == 1:
                 title = text_of(block["runs"])
                 if any('asset' in run for run in block['runs']):
@@ -958,8 +1661,8 @@ class Planner:
             elif kind == "heading" and block["level"] == 3:
                 # One third-level topic per content page makes numbered subsections
                 # scannable, while the reserve prevents a heading at the page bottom.
-                if self.page is not None and self.section_has_subsection:
-                    self.new_page()
+                if not self.single and self.page is not None and self.section_has_subsection:
+                    self.new_page(topic=True)
                 size = self.profile['pptx']['body_pt']
                 heading_height = max(1, len(self.metrics.lines(text_of(block['runs']), self.box[2] - 14, size))) * size * 1.4 + 8
                 reserve = self.subsection_reserve(index)
@@ -979,7 +1682,8 @@ class Planner:
                         consumed.update(item['id'] for item in paragraphs)
                         consumed.add(graphic['id'])
                         continue
-                if kind == 'paragraph' and self.takeaway(block):
+                if plain_paragraph(block) and TAKEAWAY.match(text_of(block['runs'])):
+                    self.prose(index, takeaway=True)
                     continue
                 if kind == 'paragraph' and self.code_explanation(index):
                     consumed.add(self.source['blocks'][index+1]['id'])
@@ -1007,9 +1711,8 @@ class Planner:
                     runs = [{**run, "bold": True} for run in runs]
                 self.paragraph(block, runs, self.profile["pptx"]["body_pt"])
             elif kind == "code":
-                if block.get('language') == 'mermaid':
-                    if self.page is None: self.new_page()
-                    self.page.setdefault('notes', []).append({'block': block['id'], 'text': block['text']})
+                if block.get('language') == 'mermaid' or speaker_note(block):
+                    continue
                 else:
                     group = self.text_graphic_group(index)
                     if group:
@@ -1021,14 +1724,16 @@ class Planner:
                     if self.code_explanation(index):
                         consumed.add(self.source['blocks'][index+1]['id'])
                         continue
-                    self.paragraph(block, [{"text": block["text"]}], self.profile["pptx"]["code_pt"], code=True)
+                    if not self.code_window(index):
+                        self.paragraph(block, [{"text": block["text"]}], self.profile["pptx"]["code_pt"], code=True)
             elif kind == "graphic":
                 next_index = index + 1
                 if next_index < len(self.source['blocks']) and self.source['blocks'][next_index].get('language') == 'mermaid': next_index += 1
                 following = self.source['blocks'][next_index] if next_index < len(self.source['blocks']) else None
                 self.graphic(block, following)
             elif kind == "table":
-                self.table(block)
+                following = next((b for b in self.source['blocks'][index+1:] if not speaker_note(b)), None)
+                self.table(block, following)
             elif kind == "break":
                 self.page = None
             elif kind == "rule":
@@ -1037,6 +1742,14 @@ class Planner:
                 self.y += 12
             else:
                 raise ValueError(f"Unsupported block: {kind}")
+        # Evaluate only completed groups: never move images over full-width body content.
+        for page_index in self.column_pages:
+            self.expand_demo_images(self.pages[page_index])
+        automatic = {id(self.pages[i]) for i in self.continuations}
+        self.rebalance()
+        if self.single:
+            return self.pages  # The parent attaches notes and balances panels once.
+        self.attach_notes()
         # Balance standalone panels only after pagination. Do not shift ordinary
         # prose, images or headings, or change which source blocks share a slide.
         for page in self.pages:
@@ -1044,6 +1757,8 @@ class Planner:
             if page['layout'] != 'content' or not body:
                 continue
             roles = {e['name'].rsplit(':', 1)[-1] for e in body}
+            if id(page) in automatic and roles == {'accent', 'takeaway'}:
+                continue
             if not roles <= PANEL_COLORS.keys() | {'accent', 'guide'}:
                 continue
             bottom = max(e['y'] + e['h'] for e in body)
@@ -1055,8 +1770,10 @@ class Planner:
 
 # Shape roles also identify the matching OfficeCanvas styles. Tuple: fill, ink.
 GUIDE_COLOR = 'DED8D0'
-MIDDLE_PANELS = {'list-marker', 'list-keyword', 'list-grid', 'list-compact', 'list-label', 'list-body'}
+MIDDLE_PANELS = {'explanation', 'list-marker', 'list-keyword', 'list-grid', 'list-compact', 'list-label', 'list-body'}
 PANEL_COLORS = {
+    'column-title': ('F2E9DE', None), 'column-body': ('F4F1ED', None),
+    'code-window': ('F4F1ED', None),
     'list-keyword': ('F2E9DE', None), 'list-grid': ('F4F1ED', None), 'list-compact': ('F4F1ED', None),
     'tree-title': ('F2E9DE', None), 'tree-branch': ('F4F1ED', None), 'tree-leaf': ('FAF8F5', None),
     'prose-lead': ('F2E9DE', None), 'prose': ('FAF8F5', None),
@@ -1122,6 +1839,15 @@ def clean_presentation(prs):
 
 
 def write_pptx(source, profile, pages, directory):
+    speaker_ids = {b['id'] for b in source['blocks'] if speaker_note(b)}
+    codes = {b['id']: b for b in source['blocks'] if b['type'] == 'code' and b.get('language') != 'mermaid'}
+
+    def note_text(item):
+        key = item['block']
+        if key in speaker_ids:
+            return item['text']
+        label = f'完整源代码 · {code_label(codes[key])}' if key in codes else f'Markdown source [{key}]'
+        return label + '\n' + item['text']
     prs = Presentation(ROOT / profile['pptx']['path'])
     expected = profile['pptx']['expected_slide_inches']
     if abs(prs.slide_width / 914400 - expected[0]) > .001 or abs(prs.slide_height / 914400 - expected[1]) > .001:
@@ -1177,7 +1903,8 @@ def write_pptx(source, profile, pages, directory):
                     for j, runs in enumerate(row):
                         cell = table.cell(i, j)
                         ppt_text(cell.text_frame, runs, element['size'], profile, bold=i == 0)
-                        cell.margin_top = Pt(6); cell.margin_bottom = Pt(4)
+                        cell.vertical_anchor = MSO_ANCHOR.MIDDLE
+                        cell.margin_top = cell.margin_bottom = Pt(3)
                         cell.margin_left = cell.margin_right = Pt(8)
                         cell.fill.solid(); cell.fill.fore_color.rgb = RGBColor.from_string(profile['colors']['table_header'] if i == 0 else profile['colors']['table_alternate'] if i % 2 else 'FFFFFF')
                         if i == 0:
@@ -1196,7 +1923,7 @@ def write_pptx(source, profile, pages, directory):
             box.name = 'tk:footer'
             ppt_text(box.text_frame, [{'text': text}], 8, profile)
         if page.get('notes'):
-            slide.notes_slide.notes_text_frame.text = '\n\n'.join(f'Markdown source [{item["block"]}]\n{item["text"]}' for item in page['notes'])
+            slide.notes_slide.notes_text_frame.text = '\n\n'.join(note_text(item) for item in page['notes'])
     prs.core_properties.title = pages[0]['title']
     prs.core_properties.author = ''; prs.core_properties.last_modified_by = ''
     prs.core_properties.subject = profile.get('document_subject', 'Template adaptation proof — not delivery-approved')
@@ -1242,6 +1969,7 @@ def word_field(paragraph, instruction, cached):
 
 
 def write_docx(source, profile, directory):
+    layout_groups(source['blocks'])  # Validate even when downloading Word without preview.
     doc = Document(ROOT / profile['docx']['path'])
     if len(doc.sections) != 2:
         raise ValueError('Word section structure changed; adapter must be reviewed')
@@ -1272,7 +2000,10 @@ def write_docx(source, profile, directory):
     # TOC is deliberately not fabricated: pagination must be verified in Office.
     for block in blocks[1:] if has_title else blocks:
         kind = block['type']
-        if kind in ('paragraph', 'heading', 'code'):
+        if speaker_note(block):
+            paragraph = doc.add_paragraph(style='Normal')
+            word_runs(paragraph, [{'text': '演讲者备注：', 'bold': True}, {'text': block['text']}], profile, assets, directory)
+        elif kind in ('paragraph', 'heading', 'code'):
             style = 'Heading ' + str(min(3, block['level'])) if kind == 'heading' else 'Code' if kind == 'code' else 'Normal'
             paragraph = doc.add_paragraph(style=style)
             if kind == 'code':
@@ -1360,6 +2091,7 @@ def write_preview(source, profile, pages, directory):
     template = Presentation(ROOT / profile['pptx']['path'])
     layouts = {layout.name: layout for layout in template.slide_layouts}
     assets = {asset['id']: asset for asset in source['assets']}
+    blocks = {block['id']: block for block in source['blocks']}
     def styled_runs(runs):
         out = []
         for run in runs:
@@ -1372,7 +2104,7 @@ def write_preview(source, profile, pages, directory):
             out.append(text)
         return ''.join(out)
     markup = ['<!doctype html><meta charset="utf-8"><title>AIBS 排版检查样稿</title>',
-              '<style>body{background:#e7e5e4;margin:24px;color:#312d2a;font-family:"Noto Sans CJK SC",Arial,sans-serif} .page{position:relative;width:960pt;height:540pt;margin:24px 0;background:#fcfbfa;overflow:hidden} .item{position:absolute;box-sizing:border-box} .text{padding:1pt 3pt;white-space:pre-wrap;overflow:hidden} table{border-collapse:collapse;table-layout:fixed} td{padding:6pt 8pt;vertical-align:top;overflow:hidden} .warning{max-width:1000px;background:#fff4dc;padding:16px} code{font-family:Consolas,monospace}</style>',
+              '<style>body{background:#e7e5e4;margin:24px;color:#312d2a;font-family:"Noto Sans CJK SC",Arial,sans-serif} .page{position:relative;width:960pt;height:540pt;margin:24px 0;background:#fcfbfa;overflow:hidden} .item{position:absolute;box-sizing:border-box} .text{padding:1pt 3pt;white-space:pre-wrap;overflow:hidden} table{border-collapse:collapse;table-layout:fixed} td{padding:3pt 8pt;vertical-align:middle;overflow-wrap:anywhere;overflow:hidden} .warning{max-width:1000px;background:#fff4dc;padding:16px} code{font-family:Consolas,monospace}</style>',
               '<div class="warning"><b>仅供排版检查：HTML 近似预览，不是 Office 文件渲染。</b><br>原模板装饰图＋生成布局；字体替换、Word 分页和 Office 兼容性仍须人工验收。文字与表格在 PPTX 中不是整页截图。<br>浏览器不能显示的 WMF 母版装饰用虚线框标记；PPTX 中保留原始图形。</div>']
     for number, page in enumerate(pages, 1):
         markup.append(f'<section class="page" data-page="{number}">')
@@ -1391,6 +2123,12 @@ def write_preview(source, profile, pages, directory):
         for element in page['elements']:
             geometry = ';'.join(f'{css}:{element[key]}pt' for css, key in [('left', 'x'), ('top', 'y'), ('width', 'w'), ('height', 'h')])
             kind = element['kind']
+            if element['name'].endswith(':code-window'):
+                block = blocks[element['block']]
+                markup.append(f'<div class="item" data-object="{element["name"]}" style="{geometry};background:#f4f1ed;'
+                              f'padding:8pt;display:flex;flex-direction:column"><b>{html.escape(code_label(block))}</b>'
+                              f'<pre style="overflow:auto;tab-size:4;overscroll-behavior:contain"><code>{html.escape(block["text"])}</code></pre></div>')
+                continue
             if kind == 'text':
                 extra = 'font-family:Consolas,"Noto Sans CJK SC",monospace;' if element.get('code') else ''
                 extra += 'font-weight:bold;' if element.get('bold') else ''

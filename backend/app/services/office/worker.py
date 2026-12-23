@@ -78,7 +78,7 @@ def generate(payload: OfficeRequest, directory: Path, kind: str, font_file: Path
     profile['document_subject'] = 'Markdown template export'
     pages = []
     if kind in ('preview', 'pptx'):
-        pages = Planner(source, profile, Metrics(font_file)).build()
+        pages = Planner(source, profile, Metrics(font_file), paged_code=payload.template == 'aibs-v1-paged-code').build()
     if kind == 'preview':
         result = {
             'pages': pages, 'decorations': decorations(profile), 'fonts': profile['fonts'], 'colors': profile['colors'],

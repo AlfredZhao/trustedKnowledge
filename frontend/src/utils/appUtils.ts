@@ -830,7 +830,7 @@ export function writeEnglishMaterialIdToLocation(id: number | null) {
   window.history.replaceState(null, document.title, url.pathname + url.search + url.hash);
 }
 
-export async function copyText(value: string) {
+export async function copyText(value: string, container: HTMLElement = document.body) {
   if (navigator.clipboard?.writeText) {
     try {
       await navigator.clipboard.writeText(value);
@@ -846,7 +846,7 @@ export async function copyText(value: string) {
   textarea.style.position = "fixed";
   textarea.style.left = "-9999px";
   textarea.style.top = "0";
-  document.body.appendChild(textarea);
+  container.appendChild(textarea);
   textarea.select();
 
   try {
@@ -855,7 +855,7 @@ export async function copyText(value: string) {
       throw new Error("copy command rejected");
     }
   } finally {
-    document.body.removeChild(textarea);
+    textarea.remove();
   }
 }
 

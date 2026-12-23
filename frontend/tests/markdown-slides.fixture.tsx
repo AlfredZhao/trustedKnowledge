@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
+import { MarkdownLayoutPicker } from "../src/components/MarkdownLayoutPicker";
 import { MarkdownSlidesButton } from "../src/components/MarkdownSlidesButton";
 import { MarkdownPreview } from "../src/components/MarkdownPreview";
 import { markdownToHtml } from "../src/utils/markdown";
@@ -34,6 +35,12 @@ function Fixture() {
     <input aria-label="页面筛选" style={{ color: "black" }} />
     <output data-testid="shortcut-state">保存 {savedCount} · {shortcutView} · {savedMarkdown}</output>
     <textarea ref={ref} aria-label="测试正文" value={markdown} onChange={(event) => setMarkdown(event.target.value)} style={{ width: "100%", height: 200, color: "black" }} />
+    {location.search.includes("layoutPicker") && <MarkdownLayoutPicker editor={ref} onInsert={(text, a, b) => {
+      const field = ref.current!;
+      const start = field.selectionStart;
+      setMarkdown(markdown.slice(0, start) + text + markdown.slice(field.selectionEnd));
+      requestAnimationFrame(() => { field.focus(); field.setSelectionRange(start + a, start + b); });
+    }} />}
     <MarkdownSlidesButton markdown={markdown} loadLatestMarkdown={async () => (window as any).latestSlideMarkdown ?? markdown} getSourceLine={() => {
       const textarea = ref.current!;
       viewport.current = { start: textarea.selectionStart, end: textarea.selectionEnd, scroll: textarea.scrollTop };

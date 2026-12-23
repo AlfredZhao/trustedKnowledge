@@ -203,6 +203,7 @@ import {
 import { clearApiResponseCache } from "./api/localCache";
 import { Field, FilterClearButton, LoadingStack, MetricTile, SemanticSearchField, VectorRefreshButton, VectorStatusBadge } from "./components/AppShellPrimitives";
 import { MarkdownPreview } from "./components/MarkdownPreview";
+import { MarkdownLayoutPicker } from "./components/MarkdownLayoutPicker";
 import { MarkdownSlidesButton } from "./components/MarkdownSlidesButton";
 import { registerMarkdownSaveShortcut, registerMarkdownToggleShortcut } from "./utils/markdownSlidesShortcut";
 import { detectCodeLanguage } from "./utils/codeHighlight";
@@ -9124,6 +9125,8 @@ const MarkdownImageTextarea = forwardRef<MarkdownImageTextareaHandle, {
             <button className="markdown-tool-button" disabled={disabled} title="插入表格" type="button" onClick={insertTable}>
               <Table2 size={15} /> <span>表格</span>
             </button>
+            <MarkdownLayoutPicker editor={textareaRef} disabled={disabled || isUploadingImage}
+              onInsert={(markdown, start, end) => replaceSelection(markdown, start, end, true)} />
             <button className="markdown-tool-button" disabled={disabled} title="HTML 注释" type="button" onClick={applyHtmlComment}>
               <span className="font-mono text-[11px]">&lt;!--</span><span>注释</span>
             </button>

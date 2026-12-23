@@ -3,6 +3,55 @@
 This file records bugs that were easy to reintroduce, especially when the fix depends on a non-obvious ordering, database driver behavior, or cross-module contract.
 Use it as a checklist before changing nearby code.
 
+## AIBS 表格与结论、单页约束、右侧单图
+
+- 症状与触发：首列长文本导致整行出现大片空白，结论在续页孤立居中；单图被左侧代码高度限制。
+- 根因：三列固定 15/40/45，表格没有预留结论空间，自动续页和独立强调页共用居中逻辑，截图候选仅允许两图。
+- 安全模式：按实际换行比较列宽并在续页保留表头和数据；单页试排成功后再提交几何与代码备注；单图放大不改变显式栏宽、宽高比或页脚边界。
+- 回归：`scripts/office-export/test_export.py` 中表格、单页和错误行测试，`markdown-office.spec.ts` 中单页快捷入口、真实预览、单图与容量失败测试。
+
+## AIBS 关系树和双截图的版面利用
+
+- 症状与触发：短说明和中文关系树分成两个全宽块；左侧代码和右侧两张截图一起展示时，截图被压得很小。
+- 根因：短代码使用固定栏宽且对树形连接符和汉字统一按两个字符估宽；两图的可用高度受全宽标题、子标题限制。
+- 安全模式：仅对有明显分支的短文本试排多个宽度，保持原文可编辑；只在演示页布局完成后评估右栏独立高度，先确认标题、子标题和两图的尺寸均安全，再一次性更新几何信息。禁止覆盖全宽正文和页脚。
+- 回归：`test_tree_caption_uses_two_colors_without_changing_editable_source`、`test_demo_images_gain_space_without_covering_title_or_footer` 重开 PPTX 检查样式、文字、坐标、备注与回退；浏览器 `tree captions` 检查桌面和手机画布。
+
+## AIBS 双栏结束后应继续全宽排版
+
+- 症状与触发：短双栏后仍有空间，但结论、普通正文或下一组双栏被强制推到下一页。
+- 根因：旧逻辑要求至少剩余 70% 页高，分配整页剩余空间并将纵坐标直接移到底部。
+- 安全模式：分别计算两栏最小高度和自然高度，按较高一栏推进，允许代码窗口缩短；预留紧随内容的空间，略过备注但不跨越分页或章节。
+- 回归：`test_flow_columns_preserve_boundaries_and_use_actual_height` 检查不同栏高、连续双栏、截图和分页；`markdown-office.spec.ts` 覆盖快捷插入与实测结论条位置。
+
+## AIBS 显式双栏不能按普通分页处理
+
+- 症状与触发：两段长代码、代码与多张截图容易被分到不同页；尾页合并也可能移动单栏。
+- 根因：自动成组只处理特定相邻块，普通分页会断开备注归属，代码投影通常基于全页宽度。
+- 安全模式：在代码和公式之外记录指令行号，使用带指令文本的 break 标记，整组测量并锁定页面；按实际栏宽截取 PPT 片段，保留独立源码及备注。
+- 回归：`scripts/office-export/test_export.py` 验证比例、堆叠、备注、Word 顺序及错误行；`frontend/tests/markdown-office.spec.ts` 验证双代码窗口、围栏字面量、手机与桌面图片弹窗。
+
+## Office 导出处理不可见控制字符
+
+- 症状与触发：粘贴含 U+000B 的标题后，整篇预览和导出返回 422。
+- 根因：对所有字符串统一拒绝 XML 非法字符，未区分展示文本与代码。
+- 安全模式：在 OfficeRequest 中仅规范化展示副本，保留制表符、换行和 Unicode；代码及链接拒绝改写，返回位置和字符编号，不回显原文。
+- 回归：backend/tests/office_export_checks.py 覆盖标题、表格、备注、元数据、链接、代码行号及错误隐私。
+
+## AIBS 交互代码窗口与 PPTX 必须使用同一份完整源码
+
+- 症状与触发：长 SQL 或超宽单行被拆成多页；单页展示时若直接复用静态片段，会造成复制不全、混入行号或丢失尾部代码。
+- 根因：普通分页文本框只包含当前片段，也无法响应局部滚动。幻灯片级键盘事件可能误处理代码区内的导航。
+- 安全模式：从原始块读取和复制，在最终分页后按块 ID 写入备注，静态片段只供 PPTX 展示。每个窗口独立记录行列位置；专注模式隔离按键，预览和下载共用预设。
+- 防线：`test_code_windows_keep_notes_and_paginated_mode_is_lossless`、`test_wide_line_and_multiple_independent_windows`、浏览器 `long SQL scrolls` 和离线文件校验。
+
+## AIBS 自动分页不能制造孤句、丢失结论样式或错置备注
+
+- 症状与触发：技术对象名之后出现额外空白，末句被推到下一页；长结论或剩余空间不足时，强调条变成普通正文。
+- 根因：等宽代码按普通字体估算，顺序排版不复查相邻页面；结论的语义识别与当前页能否放下绑定。
+- 安全模式：按行内样式测量，只复查自动分页，优先减小间距、再缩正文或移动完整行。结论先识别再分页；最终按前一内容块末片绑定显式备注，绝不因空间不足隐藏正文。
+- 防线：`test_compact_identifier_tail_and_keep_explicit_boundaries`、`test_overflow_preserves_takeaway_and_moves_support_with_it`、`test_long_takeaway_keeps_whole_sentences_and_notes_on_last_fragment`，以及浏览器 `speaker notes` 和原生 Office 文件回读。
+
 ## AIBS 数学公式应在生成图片时验证字形和边界
 
 - 症状与触发：Attention 等含运算符、分式及末尾斜体字母的公式，等号与 softmax 重叠，末尾 V 不完整；列表行内公式前的短标记也可能溢出。

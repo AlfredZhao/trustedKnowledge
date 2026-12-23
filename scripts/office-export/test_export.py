@@ -25,6 +25,326 @@ class LayoutTests(unittest.TestCase):
         self.profile = load_template_profile()
         self.metrics = DeterministicMetrics()
 
+    def test_auto_table_uses_widths_to_keep_takeaway_and_avoids_orphans(self):
+        def plan(counts):
+            rows = [[[{'text': '文' * n}] for n in row] for row in counts]
+            blocks = [{'type': 'table', 'id': 't', 'rows': rows},
+                      {'type': 'code', 'language': 'notes', 'id': 'n', 'text': '表格说明'},
+                      {'type': 'paragraph', 'id': 'p', 'runs': [{'text': '结论：' + '验证。' * 15}]}]
+            return Planner({'blocks': blocks, 'assets': []}, self.profile, self.metrics).build()
+        page, = plan([(4,4,4), (8,10,21), (11,10,18), (7,14,13), (12,14,18)])
+        table = page['elements'][1]
+        self.assertGreater(table['widths'][0], 200)
+        self.assertEqual(table['size'], 18)
+        self.assertLess(table['h'], 280)
+        self.assertTrue(page['elements'][-1]['name'].endswith(':takeaway'))
+        self.assertEqual(page['notes'][0]['text'], '表格说明')
+        pages = plan([(3, 5)] * 9)
+        self.assertEqual(len(pages), 2)
+        self.assertEqual(pages[-1]['elements'][1]['kind'], 'table')
+        self.assertEqual([i for page in pages for e in page['elements'] if e['kind'] == 'table'
+                          for i in e['row_indices'][1:]], list(range(1, 9)))
+        self.assertTrue(pages[-1]['elements'][-1]['name'].endswith(':takeaway'))
+
+    def test_page_wrapper_isolated_compact_and_lossless(self):
+        rows = [[[{'text': '数据' + str(i)}], [{'text': '内容'}]] for i in range(12)]
+        source = {'assets': [], 'blocks': [
+            {'type': 'heading', 'level': 1, 'id': 'cover', 'runs': [{'text': '演示'}]},
+            {'type': 'heading', 'level': 2, 'id': 'title', 'runs': [{'text': '数据页'}]},
+            {'type': 'break', 'id': 'a', 'text': 'page'},
+            {'type': 'table', 'id': 'table', 'rows': rows},
+            {'type': 'break', 'id': 'b', 'text': 'endpage'},
+            {'type': 'break', 'id': 'c', 'text': 'page'},
+            {'type': 'heading', 'level': 2, 'id': 'h', 'runs': [{'text': '代码对照'}]},
+            {'type': 'break', 'id': 'd', 'text': 'columns'},
+            {'type': 'code', 'id': 'sql', 'text': 'SELECT 1;\n' * 50},
+            {'type': 'break', 'id': 'e', 'text': 'column'},
+            {'type': 'paragraph', 'id': 'p', 'runs': [{'text': '说明'}]},
+            {'type': 'break', 'id': 'f', 'text': 'endcolumns'},
+            {'type': 'code', 'id': 'n', 'language': 'notes', 'text': '备注'},
+            {'type': 'break', 'id': 'g', 'text': 'endpage'},
+            {'type': 'paragraph', 'id': 'after', 'runs': [{'text': '另起一页'}]},
+        ]}
+        pages = Planner(source, self.profile, self.metrics).build()
+        cover, data, demo, after = pages
+        self.assertEqual(data['elements'][0]['block'], 'title')
+        self.assertEqual(data['elements'][1]['rows'], rows)
+        self.assertEqual(data['elements'][1]["size"], 15)
+        self.assertEqual([n['block'] for n in demo['notes']], ['sql', 'n'])
+        self.assertEqual(after['elements'][-1]['block'], 'after')
+        with tempfile.TemporaryDirectory() as tmp:
+            write_pptx(source, self.profile, pages, Path(tmp))
+            slides = Presentation(Path(tmp) / 'aibs-markdown-proof.pptx').slides
+            self.assertEqual(len(slides), 4)
+            table = next(s.table for s in slides[1].shapes if s.has_table)
+            self.assertEqual(table.cell(1, 0).vertical_anchor, MSO_ANCHOR.MIDDLE)
+            self.assertEqual(len(table.rows), 12)
+            self.assertEqual(slides[2].notes_slide.notes_text_frame.text.count('备注'), 1)
+            write_docx(source, self.profile, Path(tmp))
+            doc = Document(Path(tmp) / 'aibs-markdown-proof.docx')
+            self.assertEqual(len(doc.tables[0].rows), 12)
+            self.assertNotIn('endpage', ''.join(p.text for p in doc.paragraphs))
+
+    def test_bad_pages_report_lines_and_do_not_discard_content(self):
+        for tokens in [['page'], ['endpage'], ['page','endpage'], ['page','page'], ['page',''],
+                       ['columns','page'], ['page','columns','endpage'],
+                       ['page', 'paragraph', 'endpage']]:
+            blocks = [dict(id=str(i), sourceStart=i,
+                           **({'type':'paragraph', 'runs':[{'text': '长正文' * 500}]} if t == 'paragraph'
+                              else {'type':'break', 'text':t})) for i, t in enumerate(tokens)]
+            with self.assertRaisesRegex(ValueError, '第 .*行'):
+                Planner({'blocks': blocks, 'assets': []}, self.profile, self.metrics).build()
+
+    def test_explicit_code_columns_keep_both_sources_and_notes(self):
+        left = 'select 1;\n' * 40 + '-- LEFT'
+        right = 'SELECT 2;\n' * 60 + '-- RIGHT'
+        blocks = [
+            {'type': 'heading', 'level': 2, 'id': 'h', 'runs': [{'text': '比较'}]},
+            {'type': 'break', 'id': 'open', 'text': 'columns: 35/65'},
+            {'type': 'heading', 'level': 4, 'id': 'before', 'runs': [{'text': '之前'}]},
+            {'type': 'code', 'id': 'a', 'text': left},
+            {'type': 'break', 'id': 'split', 'text': 'column'},
+            {'type': 'heading', 'level': 4, 'id': 'after', 'runs': [{'text': '之后'}]},
+            {'type': 'code', 'id': 'b', 'text': right},
+            {'type': 'break', 'id': 'close', 'text': 'endcolumns'},
+            {'type': 'code', 'id': 'note', 'language': 'notes', 'text': '讲解说明'},
+            {'type': 'paragraph', 'id': 'tail', 'runs': [{'text': '后续正文'}]},
+        ]
+        source = {'blocks': blocks, 'assets': []}
+        page, = Planner(source, self.profile, self.metrics, paged_code=True).build()
+        a, b = [e for e in page['elements'] if e['name'].endswith(':code-window')]
+        self.assertAlmostEqual(a['w'] / b['w'], 35 / 65)
+        self.assertLess(a['x'] + a['w'], b['x'])
+        self.assertEqual((a['y'], a['h']), (b['y'], b['h']))
+        self.assertEqual([n['text'] for n in page['notes']], [left, right, '讲解说明'])
+        tail = page['elements'][-1]
+        self.assertEqual(tail['block'], 'tail')
+        self.assertGreater(tail['y'], b['y'] + b['h'])
+        self.assertGreater(tail['w'], a['w'] + b['w'])
+        with tempfile.TemporaryDirectory() as tmp:
+            write_pptx(source, self.profile, [page], Path(tmp))
+            slide = Presentation(Path(tmp) / 'aibs-markdown-proof.pptx').slides[0]
+            self.assertIn(left, slide.notes_slide.notes_text_frame.text)
+            self.assertIn(right, slide.notes_slide.notes_text_frame.text)
+            write_docx(source, self.profile, Path(tmp))
+            text = [p.text for p in Document(Path(tmp) / 'aibs-markdown-proof.docx').paragraphs]
+            self.assertLess(text.index(left), text.index(right))
+            self.assertNotIn('endcolumns', text)
+
+    def test_flow_columns_preserve_boundaries_and_use_actual_height(self):
+        def plan(tokens):
+            blocks = [dict(t if isinstance(t, dict) else {'type': 'break', 'text': t},
+                           id=str(i), sourceStart=i) for i, t in enumerate(tokens)]
+            return Planner({'blocks': blocks, 'assets': [{'id': 'pic', 'kind': 'image', 'width': 1600, 'height': 900}]},
+                           self.profile, self.metrics).build()
+        intro = {'type': 'paragraph', 'runs': [{'text': '测试说明'}]}
+        note = {'type': 'code', 'language': 'notes', 'text': '附注'}
+        takeaway = {'type': 'paragraph', 'runs': [{'text': '结论：两种方案均可。'}]}
+        long = {'type': 'code', 'text': 'SELECT 1;\n' * 90}
+        picture = {'type': 'graphic', 'asset': 'pic'}
+        row = ['columns', intro, intro, 'column', intro, 'endcolumns']
+        page, = plan([intro, *row, *row, takeaway])
+        first, a, b, c, d, e, f, rail, tail = page['elements'][1:]
+        self.assertLess(first['y'] + first['h'], a['y'])
+        self.assertGreater(d['y'], b['y'] + b['h'])
+        self.assertGreater(tail['y'], e['y'] + e['h'])
+        self.assertTrue(tail['name'].endswith(':takeaway'))
+        self.assertGreater(tail['w'], d['w'] + f['w'])
+        for right in [long, picture, intro]:
+            page, = plan([intro, 'columns', long, 'column', right, 'endcolumns', note, takeaway])
+            self.assertEqual(page['notes'][-1]['text'], '附注')
+            end = page['elements'][-1]
+            self.assertTrue(end['name'].endswith(':takeaway'))
+            self.assertGreater(end['y'], max(e['y'] + e['h'] for e in page['elements'][2:4]))
+            self.assertLessEqual(end['y'] + end['h'], 479)
+        page, = plan(['columns', long, 'column', long, 'endcolumns', picture])
+        self.assertEqual(page['elements'][-1]['kind'], 'image')
+        self.assertGreater(page['elements'][-1]['h'], 140)
+        for boundary in ['', {'type': 'heading', 'level': 2, 'runs': [{'text': '新一页'}]}]:
+            self.assertEqual(len(plan([*row, boundary, takeaway])), 2)
+        self.assertEqual(len(plan([*row, *row, *row, *row])), 2)
+
+    def test_column_errors_and_stacked_images(self):
+        def plan(tokens):
+            blocks = [dict(t if isinstance(t, dict) else {'type': 'break', 'text': t},
+                           id=str(i), sourceStart=i) for i, t in enumerate(tokens)]
+            return Planner({'blocks': blocks, 'assets': [{'id': 'pic', 'width': 600, 'height': 400}]},
+                           self.profile, self.metrics).build()
+        image = {'type': 'graphic', 'asset': 'pic'}
+        text = {'type': 'paragraph', 'runs': [{'text': '短说明'}]}
+        for tokens in [['column'], ['columns: 20/80'], ['columns: 50/60'], ['columns', 'columns'],
+                       ['columns', text, 'column', image], ['columns', 'column', image, 'endcolumns'],
+                       ['columns', text, 'column', image, image, image, 'endcolumns'],
+                       ['columns', text, 'column', text, '', 'endcolumns'],
+                       ['columns', *([text]*20), 'column', image, 'endcolumns']]:
+            with self.assertRaisesRegex(ValueError, '第 [0-9]+ 行'):
+                plan(tokens)
+        for other in (text, image, {'type': 'code', 'text': 'SELECT 1;'}):
+            page, = plan(['columns', other, 'column', image, image, 'endcolumns'])
+            first, a, b = page['elements'][1:]
+            self.assertLess(first['x'] + first['w'], a['x'])
+            self.assertLess(a['y'] + a['h'], b['y'])
+            self.assertAlmostEqual(a['w'] / a['h'], 1.5)
+            self.assertLessEqual(b['y'] + b['h'], 479)
+
+    def test_tree_caption_uses_two_colors_without_changing_editable_source(self):
+        tree = '事件\n├─ 执行于 → 工序步骤 12 → 归属 → 工作中心\n└─ 影响 → 单片\n          └─ 检测结果 → 设备（明细来源）'
+        source = {'assets': [], 'blocks': [
+            {'id': 'note', 'type': 'paragraph', 'runs': [{'text': '说明两条分支。'}]},
+            {'id': 'tree', 'type': 'code', 'language': 'text', 'text': tree},
+        ]}
+        page, = Planner(source, self.profile, self.metrics).build()
+        note, snippet = page['elements'][1:]
+        self.assertTrue(note['name'].endswith(':explanation'))
+        self.assertTrue(snippet['name'].endswith(':snippet'))
+        self.assertEqual(note['h'], snippet['h'])
+        self.assertLess(note['x'] + note['w'], snippet['x'])
+        with tempfile.TemporaryDirectory() as tmp:
+            write_pptx(source, self.profile, [page], Path(tmp))
+            slide = Presentation(Path(tmp) / 'aibs-markdown-proof.pptx').slides[0]
+            shapes = {s.name: s for s in slide.shapes}
+            left, right = shapes[note['name']], shapes[snippet['name']]
+            self.assertEqual(left.text_frame.vertical_anchor, MSO_ANCHOR.MIDDLE)
+            self.assertNotEqual(left.fill.fore_color.rgb, right.fill.fore_color.rgb)
+            self.assertEqual(right.text.replace('\v', '\n'), tree)
+        source['blocks'][1]['text'] += '宽' * 100
+        pages = Planner(source, self.profile, self.metrics).build()
+        self.assertFalse(any(e['name'].endswith(':snippet') for p in pages for e in p['elements']))
+
+    def test_demo_images_gain_space_without_covering_title_or_footer(self):
+        blocks = [
+            {'id': 'h', 'type': 'heading', 'level': 2, 'runs': [{'text': 'SQL和查询效果对比'}]},
+            {'id': 's', 'type': 'heading', 'level': 3, 'runs': [{'text': 'Nvidia Auto Ontology'}]},
+            {'id': 'start', 'type': 'break', 'text': 'columns: 40/60'},
+            {'id': 'code', 'type': 'code', 'text': 'SELECT 1;\n' * 65 + '-- END'},
+            {'id': 'split', 'type': 'break', 'text': 'column'},
+            {'id': 'one', 'type': 'graphic', 'asset': 'a'},
+            {'id': 'two', 'type': 'graphic', 'asset': 'b'},
+            {'id': 'end', 'type': 'break', 'text': 'endcolumns'},
+            {'id': 'notes', 'type': 'code', 'language': 'notes', 'text': '说明'},
+        ]
+        assets = [dict(id=k, width=1000, height=h, kind='image', alt=k, file=f'assets/{k}.png')
+                  for k, h in [('a', 780), ('b', 640)]]
+        source = {'blocks': blocks, 'assets': assets}
+        page, = Planner(source, self.profile, self.metrics).build()
+        title, subtitle, window, a, b = page['elements']
+        for left in [title, subtitle, window]:
+            self.assertLess(left['x'] + left['w'], a['x'])
+        self.assertGreater(a['w'], 300)
+        self.assertLess(a['y'], 30)
+        self.assertAlmostEqual(a['w'], b['w'])
+        self.assertLess(a['y'] + a['h'], b['y'])
+        self.assertLessEqual(b['y'] + b['h'], 479)
+        self.assertEqual([n['block'] for n in page['notes']], ['code', 'notes'])
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            (directory / 'assets').mkdir()
+            for asset in assets:
+                Image.new('RGB', (asset['width'], asset['height'])).save(directory / asset['file'])
+            write_pptx(source, self.profile, [page], directory)
+            slide = Presentation(directory / 'aibs-markdown-proof.pptx').slides[0]
+            shapes = {s.name: s for s in slide.shapes}
+            for item in page['elements']:
+                shape = shapes[item['name']]
+                for actual, key in zip((shape.left, shape.top, shape.width, shape.height), 'xywh'):
+                    self.assertAlmostEqual(actual.pt, item[key], places=2)
+            self.assertIn('-- END', slide.notes_slide.notes_text_frame.text)
+        blocks[0]['runs'][0]['text'] = '一段必须跨越整页显示的很长很长的标题'
+        fallback, = Planner(source, self.profile, self.metrics).build()
+        self.assertGreater(fallback['elements'][-2]['y'], 110)
+        blocks[0]['runs'][0]['text'] = 'SQL'
+        blocks.append({'id': 'tail', 'type': 'paragraph', 'runs': [{'text': '结论：保留全宽。'}]})
+        fallback, = Planner(source, self.profile, self.metrics).build()
+        self.assertGreater(fallback['elements'][3]['y'], 110)
+        self.assertTrue(fallback['elements'][-1]['name'].endswith(':takeaway'))
+
+    def test_code_windows_keep_notes_and_paginated_mode_is_lossless(self):
+        sql = "SELECT 1;\n\n" + "\t-- 保留空白\n" * 60 + "    SELECT 'END';"
+        blocks = [
+            {'type': 'heading', 'level': 3, 'id': 'h', 'runs': [{'text': '演示'}]},
+            {'type': 'paragraph', 'id': 'intro', 'runs': [{'text': '执行示例。'}]},
+            {'type': 'code', 'id': 'sql', 'language': 'sql', 'text': sql},
+            {'type': 'code', 'id': 'notes', 'language': 'notes', 'text': '讲解说明'},
+            {'type': 'paragraph', 'id': 'summary', 'runs': [{'text': '结论：测试完成。'}]},
+        ]
+        source = {'blocks': blocks, 'assets': []}
+        page, = Planner(source, self.profile, self.metrics).build()
+        window, = [e for e in page['elements'] if e['name'].endswith(':code-window')]
+        self.assertGreaterEqual(window['h'], 156)
+        self.assertIn('完整源码见本页演讲者备注', text_of(window['runs']))
+        self.assertNotIn('END', text_of(window['runs']))
+        self.assertTrue(page['elements'][-1]['name'].endswith(':takeaway'))
+        self.assertEqual([n['text'] for n in page['notes']], [sql, '讲解说明'])
+        with tempfile.TemporaryDirectory() as tmp:
+            write_pptx(source, self.profile, [page], Path(tmp))
+            slide = Presentation(Path(tmp) / 'aibs-markdown-proof.pptx').slides[0]
+            self.assertEqual(slide.notes_slide.notes_text_frame.text,
+                             f'完整源代码 · SQL · 63 行\n{sql}\n\n讲解说明')
+            write_docx(source, self.profile, Path(tmp))
+            self.assertIn(sql, [p.text for p in Document(Path(tmp) / 'aibs-markdown-proof.docx').paragraphs])
+        pages = Planner(source, self.profile, self.metrics, paged_code=True).build()
+        self.assertGreater(len(pages), 1)
+        self.assertEqual(''.join(text_of(e['runs']) for p in pages for e in p['elements'] if e['block'] == 'sql'), sql)
+        self.assertEqual([n['block'] for p in pages for n in p.get('notes', [])], ['notes'])
+
+    def test_wide_line_and_multiple_independent_windows(self):
+        values = ['SELECT ' + '字段名,' * 100, 'x' * 200, 'print(1)\n' * 50]
+        blocks = [{'type': 'code', 'id': str(i), 'text': s} for i, s in enumerate(values)]
+        pages = Planner({'blocks': blocks, 'assets': []}, self.profile, self.metrics).build()
+        self.assertEqual([n['text'] for p in pages for n in p.get('notes', [])], values)
+        for page in pages:
+            for e in page['elements'][1:]:
+                self.assertTrue(e['name'].endswith(':code-window'))
+                self.assertLessEqual(e['y'] + e['h'], 479)
+                self.assertIn(blocks[int(e['block'])]['text'], [n['text'] for n in page['notes']])
+
+    def test_compact_identifier_tail_and_keep_explicit_boundaries(self):
+        blocks = [
+            {'id': 'topic', 'type': 'heading', 'level': 3, 'runs': [{'text': '技术标识符'}]},
+            {'id': 'intro', 'type': 'paragraph', 'runs': [{'text': 'Database supports multiple data types. ' * 5}]},
+            *[{'id': str(i), 'type': 'paragraph', 'runs': [{'text': '技术对象名称：'}, {'text': value, 'code': True}]}
+              for i, value in enumerate(('ENTERPRISE_KNOWLEDGE_DOCUMENT_PROCESSING_HISTORY',
+                                         'getEnterpriseKnowledgeRetrievalEvaluationResult',
+                                         'MAXIMUM_CONCURRENT_DOCUMENT_PROCESSING_TASKS'))],
+            {'id': 'tail', 'type': 'paragraph', 'runs': [{'text': '混合标识符测试：EnterpriseKnowledgePlatform_V2_Production_Environment_2026。'}]},
+            {'id': 'note', 'type': 'code', 'language': 'notes', 'text': '仅供讲解'},
+            {'id': 'break', 'type': 'break'},
+            {'id': 'manual', 'type': 'paragraph', 'runs': [{'text': '手工分页'}]},
+            {'id': 'new', 'type': 'heading', 'level': 3, 'runs': [{'text': '独立主题'}]},
+            {'id': 'next', 'type': 'heading', 'level': 2, 'runs': [{'text': '新章节'}]},
+        ]
+        pages = Planner({'blocks': blocks, 'assets': []}, self.profile, self.metrics).build()
+        self.assertEqual([[e['block'] for e in p['elements'] if e['block']] for p in pages],
+                         [['topic', 'intro', '0', '1', '2', 'tail'], ['manual'], ['new'], ['next']])
+        self.assertEqual(pages[0]['notes'], [{'block': 'note', 'text': '仅供讲解'}])
+        self.assertFalse(any(p.get('notes') for p in pages[1:]))
+        for e in pages[0]['elements'][1:]:
+            self.assertLessEqual(e['y'] + e['h'], 479)
+            if e['kind'] == 'text':
+                self.assertGreaterEqual(e['size'], 18)
+            if e['block'] == '0':
+                self.assertLess(e['h'], 40)
+
+    def test_overflow_preserves_takeaway_and_moves_support_with_it(self):
+        blocks = [{'type': 'paragraph', 'id': str(i), 'runs': [{'text': f'支撑证据 {i}'}]} for i in range(8)]
+        blocks.append({'type': 'paragraph', 'id': 'end', 'runs': [{'text': '结论：' + '验证范围有限。' * 13}]})
+        pages = Planner({'blocks': blocks, 'assets': []}, self.profile, self.metrics).build()
+        self.assertEqual(len(pages), 2)
+        self.assertTrue(pages[-1]['elements'][-1]['name'].endswith(':takeaway'))
+        self.assertIn('7', [e['block'] for e in pages[-1]['elements']])
+        self.assertEqual([e['block'] for p in pages for e in p['elements'] if e['block']], [b['id'] for b in blocks])
+
+    def test_long_takeaway_keeps_whole_sentences_and_notes_on_last_fragment(self):
+        text = '结论：' + '证据仍需要进一步核实。' * 88
+        blocks = [{'id': 'p', 'type': 'paragraph', 'runs': [{'text': text, 'italic': True}]},
+                  {'id': 'n', 'type': 'code', 'language': 'notes', 'text': '末尾说明'}]
+        pages = Planner({'blocks': blocks, 'assets': []}, self.profile, self.metrics).build()
+        chunks = [e for p in pages for e in p['elements'] if e.get('block') == 'p']
+        self.assertGreater(len(pages), 1)
+        self.assertTrue(all(e['name'].endswith(':takeaway') and text_of(e['runs']).endswith('。') for e in chunks))
+        self.assertEqual(''.join(text_of(e['runs']) for e in chunks), text)
+        self.assertEqual([i for i, p in enumerate(pages) if p.get('notes')], [len(pages) - 1])
+
     def test_auto_layout_preserves_source_order_and_manual_breaks(self):
         def items(tag, texts):
             return [{'type': 'paragraph', 'id': f'{tag}{i}', 'list': tag,
@@ -256,6 +576,7 @@ class RoundTripTests(unittest.TestCase):
                 {'id': 'inline', 'type': 'paragraph', 'runs': [{'text': '公式前'}, {'asset': 'a1', 'alt': 'E=mc^2'}, {'text': '公式后'}]},
                 {'id': 'graphic', 'type': 'graphic', 'asset': 'a1'},
                 {'id': 'mermaid-source', 'type': 'code', 'language': 'mermaid', 'text': 'flowchart LR\n  A[Start] --> B[End]'},
+                {'id': 'speaker', 'type': 'code', 'language': 'notes', 'text': '讲解说明\n第二行 <原文>'},
                 {'id': 'link', 'type': 'paragraph', 'prefix': '7. ', 'runs': [{'text': 'example', 'href': 'https://example.com/docs'}]},
                 {'id': 'manual', 'type': 'break'},
                 {'id': 'end', 'type': 'paragraph', 'runs': [{'text': 'END-OF-FIXTURE'}]},
@@ -306,6 +627,11 @@ class RoundTripTests(unittest.TestCase):
         prs = Presentation(self.directory / 'aibs-markdown-proof.pptx')
         notes = '\n'.join(slide.notes_slide.notes_text_frame.text for slide in prs.slides if slide.has_notes_slide)
         self.assertIn('flowchart LR\n  A[Start] --> B[End]', notes)
+        self.assertIn('讲解说明\n第二行 <原文>', notes)
+        self.assertNotIn('Markdown source [speaker]', notes)
+        self.assertFalse(any('讲解说明' in shape.text for s in prs.slides for shape in s.shapes if shape.has_text_frame))
+        doc = Document(self.directory / 'aibs-markdown-proof.docx')
+        self.assertIn('演讲者备注：讲解说明\n第二行 <原文>', [p.text for p in doc.paragraphs])
 
     def test_word_keeps_template_heading_font_and_removes_example_fields(self):
         doc = Document(self.directory / 'aibs-markdown-proof.docx')

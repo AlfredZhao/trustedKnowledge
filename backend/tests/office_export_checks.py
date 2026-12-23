@@ -338,8 +338,32 @@ class SchemaChecks(unittest.TestCase):
             else: value['source']['blocks'].pop()
             with self.assertRaises(ValidationError): OfficeRequest.model_validate(value)
 
+    def test_control_characters_cleaned_only_in_office_copy(self):
+        value = image_payload()
+        title = '甲 \x0b乙\x0b丙'
+        value['source']['blocks'][0]['runs'][0]['text'] = title
+        value['source']['blocks'][1]['runs'][0]['text'] = 'A\x00\x1fB\t\r\n😀'
+        value['source']['assets'][0]['alt'] = '图\x0c片'
+        value['metadata']['footer'] = '页\uffff脚'
+        value['source']['blocks'].extend([
+            {'type': 'table', 'id': 't', 'rows': [[[{'text': '表\x01格'}]]]},
+            {'type': 'code', 'id': 'n', 'language': 'notes', 'text': '备\x0b注'},
+            {'type': 'code', 'id': 'c', 'language': 'sql', 'text': 'select\r\n\t1'},
+        ])
+        request = OfficeRequest.model_validate_json(json.dumps(value))
+        blocks = request.source.blocks
+        self.assertEqual(blocks[0].runs[0].text, '甲 乙 丙')
+        self.assertEqual(blocks[1].runs[0].text, 'A B\t\r\n😀')
+        self.assertEqual(request.source.assets[0].alt, '图 片')
+        self.assertEqual(request.metadata.footer, '页 脚')
+        self.assertEqual(blocks[3].rows[0][0][0].text, '表 格')
+        self.assertEqual(blocks[4].text, '备 注')
+        self.assertEqual(blocks[5].text, 'select\r\n\t1')
+        self.assertEqual(OfficeRequest.model_validate_json(request.model_dump_json()), request)
+        self.assertEqual(value['source']['blocks'][0]['runs'][0]['text'], title)
+
     def test_control_characters_and_unsafe_links_rejected(self):
-        for run in [{'text': '\x00'}, {'text': 'x', 'href': 'file:///etc/passwd'}, {'text': 'x', 'href': 'javascript:alert(1)'}]:
+        for run in [{'text': '\x00', 'code': True}, {'text': 'x', 'href': 'https://example.org/a\x0bb'}, {'text': 'x', 'href': 'file:///etc/passwd'}, {'text': 'x', 'href': 'javascript:alert(1)'}]:
             value = payload(); value['source']['blocks'][1]['runs'] = [run]
             with self.assertRaises(ValidationError): OfficeRequest.model_validate(value)
 
@@ -472,6 +496,16 @@ class ApiChecks(unittest.IsolatedAsyncioTestCase):
         with patch.object(OfficeLimits, 'max_body_bytes', property(lambda _: 50)), patch.object(jobs.asyncio, 'create_subprocess_exec', new=AsyncMock()) as process:
             response = await self.client.post('/api/markdown/office/preview', json=payload())
             self.assertEqual(response.status_code, 413); process.assert_not_awaited()
+
+    async def test_code_character_error_points_to_source_without_echoing_code(self):
+        value = payload()
+        value['source']['blocks'].append({'id': 'sql', 'type': 'code', 'language': 'sql',
+            'sourceStart': 4, 'text': 'SELECT\nPRIVATE\x0bVALUE'})
+        response = await self.client.post('/api/markdown/office/preview', json=value)
+        self.assertEqual(response.status_code, 422)
+        self.assertIn('代码块第 7 行', response.text)
+        self.assertIn('U+000B', response.text)
+        self.assertNotIn('PRIVATE', response.text)
 
     async def test_validation_errors_do_not_echo_private_input(self):
         value = payload(); value['source']['blocks'][1]['runs'][0]['href'] = 'file:///TOP-SECRET'

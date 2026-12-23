@@ -106,8 +106,10 @@ try {
     const assets = [];
     const lines = markdown.replace(/\r\n?/g, '\n').split('\n');
     const prepared = window.officeProof.prepareMarkdownSlides(markdown);
-    const manual = prepared.breaks.filter(line => /^\s*<!--\s*slide\s*-->\s*$/i.test(lines[line]));
-    let lastLine = -1;
+    let cursor = 0;
+    const insertDirectives = before => {
+      while (prepared.directives[cursor]?.sourceStart < before) blocks.push(prepared.directives[cursor++]);
+    };
     const asset = (element, kind, alt) => {
       const id = `asset-${String(assets.length + 1).padStart(3, '0')}`;
       element.dataset.officeAsset = id;
@@ -134,8 +136,7 @@ try {
     for (const wrapper of document.querySelector('#source').children) {
       const start = Number(wrapper.dataset.markdownSourceStart);
       const end = Number(wrapper.dataset.markdownSourceEnd);
-      if (manual.some(line => line > lastLine && line <= start)) blocks.push({ type: 'break', sourceStart: start, sourceEnd: start });
-      lastLine = end;
+      insertDirectives(start);
       const base = { sourceStart: start, sourceEnd: end };
       const element = wrapper.firstElementChild;
       if (!element) throw new Error('Unexpected Markdown block without an element.');
@@ -146,7 +147,11 @@ try {
         blocks.push({ ...base, type: 'code', language: 'mermaid', text: source });
       } else if (element.matches('[data-code-block]')) {
         const code = element.querySelector('pre code');
-        blocks.push({ ...base, type: 'code', language: code.className.replace('language-', ''), text: code.textContent });
+        const language = code.className.replace('language-', '');
+        if (language.toLowerCase() === 'notes' && lines[end]?.trim() !== '```') {
+          throw new Error(`Unclosed speaker notes fence on line ${start + 1}.`);
+        }
+        blocks.push({ ...base, type: 'code', language, text: code.textContent });
       } else if (element.matches('.tk-math-block')) {
         if (element.querySelector('.katex-error, .tk-math-error')) throw new Error('Formula rendering failed.');
         blocks.push({ ...base, type: 'graphic', ...asset(element.querySelector('.tk-math-content'), 'formula', element.querySelector('annotation')?.textContent ?? '') });
@@ -185,6 +190,7 @@ try {
       else throw new Error(`Unsupported block: ${element.tagName} at line ${start + 1}`);
     }
     if (document.querySelector('.katex-error, .tk-math-error')) throw new Error('One or more formulas could not be rendered.');
+    insertDirectives(lines.length);
     return { schema: 1, blocks: blocks.map((block, i) => ({ id: `block-${i + 1}`, ...block })), assets };
   }, markdown);
   if (denied.length || errors.length) throw new Error(`Asset/render errors: ${JSON.stringify({ denied, errors })}`);
