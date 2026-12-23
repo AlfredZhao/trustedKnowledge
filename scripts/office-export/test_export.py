@@ -7,7 +7,7 @@ import unittest
 
 from PIL import Image
 from pptx import Presentation
-from pptx.enum.text import MSO_AUTO_SIZE
+from pptx.enum.text import MSO_ANCHOR, MSO_AUTO_SIZE, PP_ALIGN
 from docx import Document
 
 from generate import HERE, ROOT, Metrics, Planner, safe_asset, slice_runs, text_of, write_pptx, write_docx, load_template_profile
@@ -49,8 +49,34 @@ class LayoutTests(unittest.TestCase):
             slides = Presentation(Path(tmp) / 'aibs-markdown-proof.pptx').slides
             actual = ''.join(s.text.replace('\v', '\n') for slide in slides for s in slide.shapes
                              if s.has_text_frame and s.name.startswith('tk:') and not s.name.startswith(('tk:context:', 'tk:footer')))
-            expected = ''.join(b.get('prefix', '') + b.get('text', text_of(b.get('runs', []))) for b in blocks)
+            expected = '准时率98%耗时12 分钟' + ''.join(
+                b.get('prefix', '') + b.get('text', text_of(b.get('runs', []))) for b in blocks[2:])
             self.assertEqual(actual, expected)
+
+    def test_short_lists_measure_columns_and_center_compact_groups(self):
+        for n, cols in [(2, 2), (3, 3), (4, 2), (5, 1), (6, 3), (7, 1), (8, 4), (9, 3)]:
+            items = [{'type': 'paragraph', 'id': str(i), 'list': 'ul', 'prefix': '• ',
+                      'runs': [{'text': '企业知识管理能力'}]} for i in range(n)]
+            planner = Planner({'blocks': items, 'assets': []}, self.profile, self.metrics)
+            page, = planner.build()
+            role = ':list-compact' if cols == 1 else ':list-grid'
+            cards = [e for e in page['elements'] if e['name'].endswith(role)]
+            self.assertEqual(len(cards), n)
+            self.assertEqual(len({e['x'] for e in cards}), cols)
+            self.assertLess(cards[0]['w'], planner.box[2])
+            self.assertEqual([e['block'] for e in cards], [b['id'] for b in items])
+
+    def test_list_separators_are_visual_only_and_scoped_to_the_label_boundary(self):
+        items = []
+        for i, (title, sep) in enumerate([('效率', '：'), ('效率：', ''), ('效率', ': '), ('效率:', ' ')]):
+            items.append({'type': 'paragraph', 'id': str(i), 'list': 'ul', 'prefix': '• ',
+                          'runs': [{'text': title, 'bold': True},
+                                   {'text': sep + '时间：12:30，比例 2:1，https://example.com'}]})
+        pages = Planner({'blocks': items, 'assets': []}, self.profile, self.metrics).build()
+        for suffix, expected in [(':list-label', '效率'), (':list-body', '时间：12:30，比例 2:1，https://example.com')]:
+            self.assertEqual([text_of(e['runs']) for p in pages for e in p['elements']
+                              if e['name'].endswith(suffix)], [expected] * 4)
+        self.assertEqual(text_of(items[0]['runs'])[:3], '效率：')
 
     def test_auto_layout_rejects_nested_steps_oversize_code_and_mixed_metrics(self):
         for nested, texts in [(False, ['响应：12ms', '备注：未验证', '成本：1元']),
@@ -83,10 +109,62 @@ class LayoutTests(unittest.TestCase):
                 for i in range(0, len(cards), 3):
                     marker, label, body = cards[i:i+3]
                     self.assertEqual(marker.top, body.top)
+                    self.assertEqual(marker.text_frame.vertical_anchor, MSO_ANCHOR.MIDDLE)
+                    self.assertEqual(marker.text_frame.paragraphs[0].alignment, PP_ALIGN.CENTER)
                     self.assertTrue(label.text_frame.paragraphs[0].runs[0].font.bold)
                     self.assertLessEqual(body.top + body.height, 6.65 * 914400)
                     actual.append(marker.text + label.text + body.text)
             self.assertEqual(actual, [b['prefix'] + text_of(b['runs']) for b in blocks])
+
+    def test_tree_cards_keep_siblings_and_deep_order(self):
+        for count in (2, 3, 4, 6):
+            blocks = []
+            for n in range(count):
+                for depth in range(6 if count == 6 else 2):
+                    blocks.append({'id': f'g{n}d{depth}', 'type': 'paragraph', 'listLevel': depth,
+                                   'list': 'ul' if depth else 'ol', 'prefix': '• ' if depth else f'{n+7}. ',
+                                   'runs': [{'text': f'节点{n}-{depth}'}]})
+            pages = Planner({'blocks': blocks, 'assets': []}, self.profile, self.metrics).build()
+            tree = [e for p in pages for e in p['elements'] if ':tree-' in e['name']]
+            self.assertEqual([e['block'] for e in tree], [b['id'] for b in blocks])
+            self.assertEqual(text_of(tree[0]['runs']), '7. 节点0-0')
+            self.assertTrue(all(e['y'] + e['h'] <= 479 for e in tree))
+            if count == 6:
+                self.assertGreater(len(pages), 1)
+                self.assertEqual(len({e['x'] for e in tree[:6]}), 6)
+            else:
+                self.assertEqual(len({e['x'] for e in tree[::2]}), 3 if count == 3 else 2)
+
+    def test_paired_prose_requires_explicit_headings(self):
+        blocks = [{'type': 'paragraph', 'id': str(n),
+                   'runs': [{'text': title, 'bold': True}, {'text': '知识治理与应用。' * 6}]}
+                  for n, title in enumerate(('现状', '目标'))]
+        for labeled in (True, False):
+            blocks[1]['runs'][0]['bold'] = labeled
+            page = Planner({'blocks': blocks, 'assets': []}, self.profile, self.metrics).build()[0]
+            a, b = [e for e in page['elements'] if e.get('block')]
+            self.assertEqual(a['y'] == b['y'], labeled)
+            self.assertEqual(a['x'] < b['x'], labeled)
+
+    def test_prose_paginates_losslessly_and_rails_follow_multiline_bodies(self):
+        blocks = [{'type': 'heading', 'level': 3, 'id': 'h', 'runs': [{'text': '章节'}]},
+                  {'type': 'paragraph', 'id': 'p', 'runs': [{'text': '引导段落。' * 180, 'italic': True}]},
+                  {'type': 'break', 'id': 'split'}]
+        blocks.extend({'type': 'paragraph', 'id': str(n), 'list': 'ul', 'prefix': '• ',
+                       'runs': [{'text': '长文本' * n}]} for n in (30, 2, 3))
+        pages = Planner({'blocks': blocks, 'assets': []}, self.profile, self.metrics).build()
+        parts = [e for page in pages for e in page['elements'] if e.get('block') == 'p']
+        self.assertTrue(parts[0]['name'].endswith(':prose-lead'))
+        self.assertTrue(parts[1]['name'].endswith(':prose'))
+        self.assertTrue(all(e['runs'][0]['italic'] for e in parts))
+        self.assertEqual(''.join(text_of(e['runs']) for e in parts), text_of(blocks[1]['runs']))
+        rails = [e for e in pages[-1]['elements'] if e['name'].endswith(':accent')]
+        cards = [e for e in pages[-1]['elements'] if e['name'].endswith(':list-body')]
+        self.assertEqual(len(rails), 3)
+        self.assertGreater(rails[0]['h'], rails[1]['h'])
+        for rail, card in zip(rails, cards):
+            self.assertEqual(rail['h'], card['h'])
+            self.assertAlmostEqual(rail['y'] + rail['h']/2, card['y'] + card['h']/2)
 
     def test_slice_runs_preserves_styles_links_and_unicode(self):
         runs = [{'text': '中文😀', 'bold': True}, {'text': 'foo_bar', 'href': 'https://example.com'}]

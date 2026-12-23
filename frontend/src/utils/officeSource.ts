@@ -1,4 +1,5 @@
 import { markdownToHtml } from "./markdown";
+import katexCss from "katex/dist/katex.min.css?inline";
 import { prepareMarkdownSlides } from "./markdownSlides";
 import { apiUrl } from "../api/client";
 import { officeRequest } from "../api/office";
@@ -55,6 +56,52 @@ async function imageData(src: string, signal: AbortSignal): Promise<{ data: stri
     context.drawImage(image, 0, 0, canvas.width, canvas.height);
     return { data: canvas.toDataURL("image/png").split(",")[1], width: canvas.width, height: canvas.height };
   } finally { URL.revokeObjectURL(objectUrl); }
+}
+
+// Keep KaTeX's em-based spacing and glyph metrics together. Copying computed
+// styles onto every math span freezes widths before the SVG fonts are ready.
+async function formulaPng(node: HTMLElement, css: string, signal: AbortSignal) {
+  const box = document.createElement("div");
+  box.style.cssText = "width:max-content;white-space:nowrap;color:#312d2a";
+  const math = node.cloneNode(true) as HTMLElement;
+  math.querySelector(".katex-mathml")?.remove();
+  math.style.display = "inline-block";
+  box.append(math);
+  node.closest(".office-source")!.append(box);
+  try {
+    box.getBoundingClientRect(); // trigger font selection before awaiting readiness
+    await abortable(document.fonts.ready, signal);
+    const bounds = box.getBoundingClientRect();
+    let { left, top, right, bottom } = bounds;
+    for (const child of math.querySelectorAll("span,svg")) {
+      const r = child.getBoundingClientRect();
+      if (!r.width || !r.height || child.closest(".hide-tail")) continue;
+      left = Math.min(left, r.left); top = Math.min(top, r.top);
+      right = Math.max(right, r.right); bottom = Math.max(bottom, r.bottom);
+    }
+    const padding = 8;
+    const width = Math.ceil(right - left) + 2 * padding;
+    const height = Math.ceil(bottom - top) + 2 * padding;
+    if (width > 4096 || height > 4096 || width * height > 4_000_000) throw new Error("公式过大，请拆分后导出。");
+    box.style.fontSize = getComputedStyle(box).fontSize;
+    box.style.padding = `${padding + bounds.top - top}px 0 0 ${padding + bounds.left - left}px`;
+    const style = document.createElement("style");
+    style.textContent = css;
+    box.remove();
+    box.prepend(style);
+    const markup = new XMLSerializer().serializeToString(box);
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}"><foreignObject width="100%" height="100%">${markup}</foreignObject></svg>`;
+    const image = new Image();
+    image.src = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(svg);
+    await abortable(image.decode(), signal);
+    const canvas = document.createElement("canvas");
+    canvas.width = width * 2; canvas.height = height * 2;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) throw new Error("当前浏览器无法生成公式图片。");
+    ctx.fillStyle = "#FCFBFA"; ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.drawImage(image, 0, 0, canvas.width, canvas.height);
+    return { width, height, data: canvas.toDataURL("image/png").split(",")[1] };
+  } finally { box.remove(); }
 }
 
 /** Current visible snapshot → typed IR. Same parser as the reader, no source persistence. */
@@ -115,20 +162,24 @@ export async function prepareOfficeSource(markdown: string, signal: AbortSignal,
     const graphics = [...diagrams, ...Array.from(host.querySelectorAll<HTMLElement>(".katex"))];
     if (graphics.length) {
       const { toPng, getFontEmbedCSS } = await abortable(import("html-to-image"), signal);
-      const fontEmbedCSS = await abortable(getFontEmbedCSS(host, { preferredFontFormat: "woff2" }), signal);
+      // Format filtering can drop individual KaTeX faces. A fallback font changes
+      // the SVG width even though the measured DOM used the right glyphs.
+      const fontEmbedCSS = await abortable(getFontEmbedCSS(host), signal);
+      const mathCss = fontEmbedCSS + katexCss.replace(/@font-face\s*\{[^}]*\}/g, "");
       for (const node of graphics) {
         signal.throwIfAborted();
+        if (node.classList.contains("katex")) {
+          const alt = node.querySelector("annotation")?.textContent || "";
+          assetNodes.set(node, addAsset("formula", alt, await formulaPng(node, mathCss, signal)));
+          continue;
+        }
         const bounds = node.getBoundingClientRect();
         if (bounds.width < 1 || bounds.height < 1 || bounds.width > 4096 || bounds.height > 4096) throw new Error("图形尺寸过大，请拆分图形或简化公式。");
-        const isDiagram = node.hasAttribute("data-mermaid-render");
-        // Inline glyph overhangs (italic letters, superscripts, fractions) can
-        // extend outside a span's CSS box. Preserve a raster safety margin.
-        const padding = isDiagram ? 0 : 6;
-        const width = Math.ceil(bounds.width) + padding * 2, height = Math.ceil(bounds.height) + padding * 2;
+        const width = Math.ceil(bounds.width), height = Math.ceil(bounds.height);
         if (width * height > 4_000_000) throw new Error("图形分辨率过高，请拆分图形或简化公式。");
-        const url = await abortable(toPng(node, { width, height, pixelRatio: 2, backgroundColor: "#FCFBFA", fontEmbedCSS, style: { margin: "0", position: "static", display: "inline-block", boxSizing: "border-box", padding: `${padding}px`, overflow: "visible", width: `${width}px`, height: `${height}px` } }), signal);
-        const alt = isDiagram ? node.closest("[data-mermaid-block]")?.querySelector("[data-mermaid-source]")?.textContent || "" : node.querySelector("annotation")?.textContent || "";
-        assetNodes.set(node, addAsset(isDiagram ? "mermaid" : "formula", alt, { width, height, data: url.split(",")[1] }));
+        const url = await abortable(toPng(node, { width, height, pixelRatio: 2, backgroundColor: "#FCFBFA", fontEmbedCSS, style: { margin: "0", position: "static", display: "inline-block", boxSizing: "border-box", padding: "0", overflow: "visible", width: `${width}px`, height: `${height}px` } }), signal);
+        const alt = node.closest("[data-mermaid-block]")?.querySelector("[data-mermaid-source]")?.textContent || "";
+        assetNodes.set(node, addAsset("mermaid", alt, { width, height, data: url.split(",")[1] }));
       }
     }
     const runs = (node: Node, style: Partial<OfficeRun> = {}): OfficeRun[] => {

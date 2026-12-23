@@ -20,7 +20,7 @@ from PIL import ImageFont
 from pptx import Presentation
 from pptx.dml.color import RGBColor
 from pptx.enum.shapes import MSO_SHAPE_TYPE
-from pptx.enum.text import MSO_ANCHOR, MSO_AUTO_SIZE
+from pptx.enum.text import MSO_ANCHOR, MSO_AUTO_SIZE, PP_ALIGN
 from pptx.oxml.xmlchemy import OxmlElement as PptElement
 from pptx.util import Inches, Pt
 from docx import Document
@@ -105,6 +105,24 @@ MEASURE = re.compile(r'[^:：\n]{1,14}[:：] *(?P<value>[+−-]?\d[\d,]*(?:\.\d+
 def plain_paragraph(block):
     return (block['type'] == 'paragraph' and not block.get('list') and not block.get('prefix')
             and not any('asset' in r for r in block['runs']))
+
+
+def label_bounds(text, cut):
+    """Only omit a separator adjacent to a real title/body split."""
+    end = len(text[:cut].rstrip())
+    start = len(text) - len(text[cut:].lstrip())
+    if end and text[end-1] in ':：':
+        end -= 1
+    elif text[start:start+1] in (':', '：'):
+        start += 1
+    else:
+        return cut, cut
+    end = len(text[:end].rstrip())
+    start = len(text) - len(text[start:].lstrip())
+    if (not end or start == len(text) or text[start] in '/:：'
+            or (text[end-1].isdigit() and text[start].isdigit())):
+        return cut, cut
+    return end, start
 
 
 def sequential(items):
@@ -240,12 +258,17 @@ class Planner:
                 continue
             value, start = run.get("text", ""), 0
             while start < len(value):
-                available = right - x - 6
+                # Both the canvas and PPT text frames reserve 3pt on each side.
+                # Short runs such as a bullet before inline math need that too.
+                available = right - x - 10
                 if available < size * 1.2:
                     self.y += line_height; self.room(line_height); x = left; continue
                 end = self.metrics.lines(value[start:], available, size)[0][1] + start
                 fragment = value[start:end]
-                width = self.metrics.width(fragment.rstrip('\n'), size) + 4
+                width = self.metrics.width(fragment.rstrip('\n'), size) + 10
+                if block.get('list') == 'ul' and fragment == block.get('prefix'):
+                    # The bullet can occupy a full em in a CJK fallback face.
+                    width = max(width, size * 1.25 + 6)
                 self.add({"kind": "text", "block": block["id"], "x": x, "y": self.y, "w": width, "h": line_height,
                           "size": size, "runs": [{**run, "text": fragment}], "nowrap": True})
                 x += width; start = end
@@ -311,6 +334,175 @@ class Planner:
         self.y += h + 14
         return True
 
+    def rail(self, x, y, height, width=4, role='accent'):
+        self.add({'kind': 'rule', 'block': None, 'x': x, 'y': y, 'w': width, 'h': height}, role)
+
+    def prose_pair(self, index):
+        """Only explicit, similarly sized labeled paragraphs may share a row."""
+        pair = self.source['blocks'][index:index+3]
+        if len(pair) < 2 or (len(pair) == 3 and pair[2]['type'] in ('graphic', 'code')):
+            return False
+        width = (self.box[2] - 16) / 2
+        heights = []
+        for b in pair[:2]:
+            if not plain_paragraph(b) or b.get('quote') or len(b['runs']) < 2:
+                return False
+            first = b['runs'][0]
+            text = text_of(b['runs'])
+            if (not first.get('bold') or not 1 <= len(first['text']) <= 16
+                    or not 35 <= len(text) <= 150 or TAKEAWAY.match(text)):
+                return False
+            heights.append(self.panel_height(text, width - 4, 19))
+        h = max(heights)
+        if h > min(heights) * 1.4 or not self.fits_here(h):
+            return False
+        self.room(h)
+        for i, b in enumerate(pair[:2]):
+            x = self.box[0] + i * (width + 16)
+            self.rail(x, self.y, h)
+            self.panel(b, 'prose', b['runs'], x + 4, self.y, width - 4, h, 19)
+        self.y += h + 12
+        return True
+
+    def prose(self, index):
+        """Keep short paragraphs and specialized content on their existing paths."""
+        blocks = self.source['blocks']
+        block = blocks[index]
+        if not plain_paragraph(block) or block.get('quote'):
+            return False
+        text = text_of(block['runs'])
+        left, top, width, height = self.box
+        if len(text) < 60 or (len(text) < 150 and self.metrics.width(text, 20) < width * 1.45):
+            return False
+        lead = index == 0 or blocks[index-1]['type'] == 'heading'
+        size = 21 if lead else 20
+        line_h = size * 1.4
+        lines = self.metrics.lines(text, width - 46, size)
+        pos = 0
+        while pos < len(lines):
+            remaining = len(lines) - pos
+            whole = remaining * line_h + 22
+            # Keep paragraphs whole where possible, without leaving an H3 behind.
+            if pos == 0 and not lead and whole <= height:
+                self.room(whole)
+            self.room(min(2, remaining) * line_h + 22)
+            count = min(remaining, int((top + height - self.y - 22) // line_h))
+            if remaining - count == 1 and count >= 3:
+                count -= 1
+            h = count * line_h + 22
+            chunk = slice_runs(block['runs'], lines[pos][0], lines[pos + count - 1][1])
+            intro = lead and not pos
+            if intro:
+                self.rail(left, self.y, h)
+            else:
+                self.rail(left, self.y, 1, width, 'guide')
+            offset, border = (4, 0) if intro else (0, 1)
+            self.panel(block, 'prose-lead' if intro else 'prose', chunk,
+                       left + offset, self.y + border, width - offset, h - border, size)
+            self.y += h + 12
+            pos += count
+        return True
+
+    def heading_cards(self, index):
+        """Keep adjacent H4 + simple list groups together without changing source levels."""
+        blocks = self.source['blocks']
+        items = []
+        groups = 0
+        while index < len(blocks) and groups < 4:
+            heading = blocks[index]
+            if heading['type'] != 'heading' or heading['level'] != 4:
+                break
+            start = index + 1
+            index = start
+            while index < len(blocks) and blocks[index].get('list'):
+                index += 1
+            children = blocks[start:index]
+            if (not children or any(b.get('listLevel') or not b.get('prefix') for b in children)
+                    or any('asset' in r for b in blocks[start-1:index] for r in b['runs'])
+                    or (index < len(blocks) and blocks[index]['type'] == 'graphic')):
+                break
+            items.append(heading)
+            items.extend({**b, 'listLevel': 1} for b in children)
+            groups += 1
+        return self.tree_cards(items) if groups >= 2 else []
+
+    def tree_cards(self, items):
+        """Measure whole sibling groups before committing to a grid or a vertical tree."""
+        left, _, width, height = self.box
+        groups = []
+        for b in items:
+            if not b.get('listLevel'):
+                groups.append([])
+            if not groups:
+                return []
+            groups[-1].append(b)
+
+        def measure(w):
+            result = []
+            for group in groups:
+                rows = []
+                for b in group:
+                    depth = b.get('listLevel', 0)
+                    size = (21, 19, 18, 17, 16, 16)[depth]
+                    runs = [{'text': b['prefix']}, *b['runs']] if b.get('list') == 'ol' else b['runs']
+                    h = self.panel_height(text_of(runs), w - 22 * depth - 6, size)
+                    rows.append((b, runs, depth, size, h))
+                result.append(rows)
+            return result
+
+        def draw(row, x, y, w):
+            b, runs, depth, size, h = row
+            x += depth * 22
+            role = 'tree-title' if not depth else 'tree-branch' if depth == 1 else 'tree-leaf'
+            if not depth:
+                self.rail(x, y, h)
+            else:
+                self.rail(x - 12, y, h, 1, 'guide')
+                if b['list'] == 'ul':
+                    mark = 7 if depth == 1 else 2
+                    self.rail(x - 15, y + (h - mark) / 2, mark, 7)
+            inset = 0 if depth else 4
+            self.panel(b, role, runs, x + inset, y, w - depth * 22 - inset, h, size, bold=depth < 2)
+
+        gap = 12
+        if (2 <= len(groups) <= 4 and all(len(g) > 1 for g in groups)
+                and max(b.get('listLevel', 0) for b in items) <= 2):
+            cols = 3 if len(groups) == 3 else 2
+            w = (width - gap * (cols - 1)) / cols
+            grid = measure(w)
+            heights = [max(sum(r[-1] for r in group) for group in grid[i:i+cols])
+                       for i in range(0, len(grid), cols)]
+            total = sum(heights) + gap * (len(heights) - 1)
+            if self.fits_here(total) and all(r[-1] <= 82 for g in grid for r in g):
+                self.room(total)
+                for i, group in enumerate(grid):
+                    y = self.y
+                    for row in group:
+                        draw(row, left + i % cols * (w + gap), y, w)
+                        y += row[-1]
+                    if (i + 1) % cols == 0:
+                        self.y += heights[i // cols] + gap
+                return items
+
+        groups = measure(width)
+        if any(row[-1] > height for group in groups for row in group):
+            return []
+        for i, group in enumerate(groups):
+            total = sum(row[-1] for row in group)
+            if i and total <= height:
+                self.room(total)
+            for j, row in enumerate(group):
+                reserve = row[-1]
+                if j + 1 < len(group) and group[j + 1][2] > row[2]:
+                    reserve += group[j + 1][-1]
+                if not i and not j and not self.fits_here(reserve) and self.section_has_subsection:
+                    return []
+                self.room(reserve if reserve <= height else row[-1])
+                draw(row, left, self.y, width)
+                self.y += row[-1]
+            self.y += gap
+        return items
+
     def feature_row(self, items, texts, leads, marker):
         """One horizontal row: labeled measurements, two alternatives or a numbered sequence."""
         n = len(items)
@@ -318,7 +510,8 @@ class Planner:
             return False
         metrics = [MEASURE.fullmatch(t) for t in texts]
         labels = [re.match(r'[^:：。！？!?]{1,14}[:：] *', t) for t in texts]
-        cuts = [lead or (m.end() if m else 0) for lead, m in zip(leads, labels)]
+        cuts = [lead or (m.end() if m and label_bounds(t, m.end())[0] < m.end() else 0)
+                for lead, m, t in zip(leads, labels, texts)]
         if n <= 4 and all(metrics):
             mode = 'metric'
             cuts = [m.start('value') for m in metrics]
@@ -332,6 +525,8 @@ class Planner:
             return False
         gap = 16
         w = (self.box[2] - gap * (n - 1)) / n
+        if items[0]['list'] == 'ul':
+            marker = 0
         if w - marker < 90:
             return False
         head_size = 20 if n <= 3 else 17
@@ -341,20 +536,22 @@ class Planner:
                 self.metrics.width(t[k:], s) <= w - 36 for t, k in zip(texts, cuts))), 0)
             if not body_size:
                 return False
-        head_h = max(self.panel_height(t[:k], w - marker, head_size) for t, k in zip(texts, cuts))
-        body_h = max(80, max(self.panel_height(t[k:], w, body_size) for t, k in zip(texts, cuts)))
+        splits = [label_bounds(t, k) if k else (0, 0) for t, k in zip(texts, cuts)]
+        head_h = max(self.panel_height(t[:a], w - marker, head_size) for t, (a, _) in zip(texts, splits))
+        body_h = max(80, max(self.panel_height(t[b:], w, body_size) for t, (_, b) in zip(texts, splits)))
         if head_h > 80 or body_h > (195 if mode == 'compare' else 130) or not self.fits_here(head_h + body_h):
             return False
         self.room(head_h + body_h)
-        for i, (block, text, cut) in enumerate(zip(items, texts, cuts)):
+        for i, (block, text, (cut, start)) in enumerate(zip(items, texts, splits)):
             x = self.box[0] + i * (w + gap)
             runs = block['runs']
-            self.panel(block, 'list-marker', [{'text': block['prefix']}], x, self.y,
-                       marker if cut else w, head_h, head_size, bold=True)
+            if marker:
+                self.panel(block, 'list-marker', [{'text': block['prefix']}], x, self.y,
+                           marker if cut else w, head_h, head_size, bold=True)
             if cut:
                 self.panel(block, mode + '-title', slice_runs(runs, 0, cut), x + marker,
                            self.y, w - marker, head_h, head_size, bold=True)
-            self.panel(block, mode + '-body', slice_runs(runs, cut, len(text)), x, self.y + head_h,
+            self.panel(block, mode + '-body', slice_runs(runs, start, len(text)), x, self.y + head_h,
                        w, body_h, body_size, bold=mode == 'metric')
             if mode == 'step' and i < n - 1:
                 self.add({'kind': 'rule', 'block': None, 'x': x + w, 'y': self.y + head_h / 2,
@@ -362,13 +559,69 @@ class Planner:
         self.y += head_h + body_h + 16
         return True
 
+    def short_cards(self, items, texts):
+        """Fit short parallel items by measured width, never by rewriting the text."""
+        n = len(items)
+        if not 2 <= n <= 9:
+            return False
+        left, _, width, _ = self.box
+        gap = 14
+        widest = max(self.metrics.width(t, 20) for t in texts)
+        if n <= 5 and widest <= 20 * 6 and not any(re.search(r'[：:。！？]', t) for t in texts):
+            w = (width - gap * (n - 1)) / n
+            size = next((s for s in (30, 28, 26) if widest * s / 20 <= w - 36), None)
+            if size and self.fits_here(108):
+                self.room(108)
+                for i, block in enumerate(items):
+                    x = left + i * (w + gap)
+                    self.rail(x, self.y, 4, w)
+                    self.panel(block, 'list-keyword', block['runs'], x, self.y + 4, w, 104, size, bold=True)
+                self.y += 108 + gap
+                return True
+
+        if n in (5, 7) and widest <= width * .7:
+            h = 46
+            if not self.fits_here(n * h):
+                return False
+            self.room(n * h)
+            w = max(width * .55, widest + 72)
+            x = left + (width - w) / 2
+            for i, block in enumerate(items):
+                self.panel(block, 'list-compact', block['runs'], x + 24, self.y, w - 24, h, 20)
+                if i < n - 1:
+                    self.rail(x + 10, self.y + h / 2, h, 1, 'guide')
+                self.rail(x + 7, self.y + (h - 7) / 2, 7, 7)
+                self.y += h
+            self.y += gap
+            return True
+
+        candidates = {2: (2,), 3: (3,), 4: (2,), 6: (3, 2), 8: (4, 2), 9: (3,)}
+        for cols in candidates.get(n, ()):
+            w = (width - gap * (cols - 1)) / cols
+            lines = max(len(self.metrics.lines(t, w - 40, 20)) for t in texts)
+            if lines > 2:
+                continue
+            h = 64 if n // cols == 4 and lines == 1 else 72 if lines == 1 else 90
+            total = (h + gap) * (n // cols) - gap
+            if not self.fits_here(total):
+                continue
+            self.room(total)
+            for i, block in enumerate(items):
+                x = left + i % cols * (w + gap)
+                y = self.y + i // cols * (h + gap)
+                self.rail(x, y, h)
+                self.panel(block, 'list-grid', block['runs'], x + 4, y, w - 4, h, 20)
+            self.y += total + gap
+            return True
+        return False
+
     def list_cards(self, start: int):
         """Plan a flat list before emitting anything, so complex lists can fall back intact."""
         items = []
         for block in self.source['blocks'][start:]:
             if not block.get('list'):
                 break
-            if (block['type'] != 'paragraph' or block.get('listLevel') or block.get('quote')
+            if (block['type'] != 'paragraph' or block.get('quote')
                     or not block.get('prefix') or any('asset' in r for r in block['runs'])):
                 return []
             items.append(block)
@@ -383,6 +636,10 @@ class Planner:
         texts = [text_of(b['runs']) for b in items]
         if any(not t.strip() or '\n' in t for t in texts):
             return []
+        if any(b.get('listLevel') for b in items):
+            return self.tree_cards(items)
+        if all(b['list'] == 'ul' for b in items):
+            marker = 4
         # Prefer parallel claim/explanation columns for lists with explicit bold leads.
         leads = []
         for block, text in zip(items, texts):
@@ -394,14 +651,17 @@ class Planner:
             leads.append(end if 0 < end <= 32 and text[end:].strip() else 0)
         if self.feature_row(items, texts, leads, marker):
             return items
+        if all(b['list'] == 'ul' for b in items) and not any(leads) and self.short_cards(items, texts):
+            return items
         label_width = 0
         cols = 1
         if all(leads) and max(map(len, texts)) >= 24:
             size = min(size, 18)
             label_width = width * .32
-            counts = [max(len(self.metrics.lines(t[:n], label_width - 32, size)),
-                          len(self.metrics.lines(t[n:], width - marker - label_width - 32, size)))
-                      for t, n in zip(texts, leads)]
+            splits = [label_bounds(t, n) for t, n in zip(texts, leads)]
+            counts = [max(len(self.metrics.lines(t[:a], label_width - 32, size)),
+                          len(self.metrics.lines(t[b:], width - marker - label_width - 32, size)))
+                      for t, (a, b) in zip(texts, splits)]
         else:
             # Keep each row in reading order. Never leave an unpaired half-width card.
             if len(items) % 2 == 0:
@@ -433,13 +693,16 @@ class Planner:
                     runs = [{**r, 'bold': True} for r in slice_runs(runs, 0, label.end())] + slice_runs(runs, label.end(), len(text))
                 x = left + col * (card + gap)
                 base = {'kind': 'text', 'block': block['id'], 'y': self.y, 'h': h, 'size': size}
-                self.add({**base, 'x': x, 'w': marker, 'bold': True,
-                          'runs': [{'text': block['prefix']}]}, 'list-marker')
+                if block['list'] == 'ul':
+                    self.rail(x, self.y, h)
+                else:
+                    self.add({**base, 'x': x, 'w': marker, 'bold': True,
+                              'runs': [{'text': block['prefix']}]}, 'list-marker')
                 if label_width:
-                    end = leads[index]
+                    end, start_body = splits[index]
                     self.add({**base, 'x': x + marker, 'w': label_width,
                               'runs': slice_runs(runs, 0, end)}, 'list-label')
-                    runs = slice_runs(runs, end, len(text))
+                    runs = slice_runs(runs, start_body, len(text))
                 self.add({**base, 'x': x + marker + label_width,
                           'w': card - marker - label_width, 'runs': runs}, 'list-body')
             self.y += h + gap
@@ -704,6 +967,11 @@ class Planner:
                 self.section_has_subsection = True
                 self.paragraph(block, [{**run, "bold": True} for run in block['runs']], size)
             elif kind in ("paragraph", "heading"):
+                if kind == 'heading' and block['level'] == 4:
+                    cards = self.heading_cards(index)
+                    if cards:
+                        consumed.update(item['id'] for item in cards)
+                        continue
                 group = self.text_graphic_group(index) if kind == 'paragraph' else None
                 if group:
                     paragraphs, graphic = group
@@ -715,6 +983,11 @@ class Planner:
                     continue
                 if kind == 'paragraph' and self.code_explanation(index):
                     consumed.add(self.source['blocks'][index+1]['id'])
+                    continue
+                if kind == 'paragraph' and self.prose_pair(index):
+                    consumed.add(self.source['blocks'][index+1]['id'])
+                    continue
+                if kind == 'paragraph' and self.prose(index):
                     continue
                 if block.get('list') and (index == 0 or not self.source['blocks'][index - 1].get('list')):
                     cards = self.list_cards(index)
@@ -771,7 +1044,7 @@ class Planner:
             if page['layout'] != 'content' or not body:
                 continue
             roles = {e['name'].rsplit(':', 1)[-1] for e in body}
-            if not roles <= PANEL_COLORS.keys() | {'accent'}:
+            if not roles <= PANEL_COLORS.keys() | {'accent', 'guide'}:
                 continue
             bottom = max(e['y'] + e['h'] for e in body)
             shift = max(0, self.box[1] + self.box[3] - bottom) * .42
@@ -781,7 +1054,12 @@ class Planner:
 
 
 # Shape roles also identify the matching OfficeCanvas styles. Tuple: fill, ink.
+GUIDE_COLOR = 'DED8D0'
+MIDDLE_PANELS = {'list-marker', 'list-keyword', 'list-grid', 'list-compact', 'list-label', 'list-body'}
 PANEL_COLORS = {
+    'list-keyword': ('F2E9DE', None), 'list-grid': ('F4F1ED', None), 'list-compact': ('F4F1ED', None),
+    'tree-title': ('F2E9DE', None), 'tree-branch': ('F4F1ED', None), 'tree-leaf': ('FAF8F5', None),
+    'prose-lead': ('F2E9DE', None), 'prose': ('FAF8F5', None),
     'list-marker': ('F9E6DF', 'C74634'), 'list-label': ('F2E9DE', None), 'list-body': ('F4F1ED', None),
     'takeaway': ('F9E6DF', None), 'snippet': ('F4F1ED', None), 'explanation': ('E9F1EF', None),
     'compare-title': ('F2E9DE', None), 'compare-body': ('F4F1ED', None),
@@ -871,9 +1149,14 @@ def write_pptx(source, profile, pages, directory):
                 if role in PANEL_COLORS:
                     fill, ink = PANEL_COLORS[role]
                     frame = shape.text_frame
-                    frame.margin_top = Pt(9)
-                    frame.margin_left = Pt(9 if role == 'list-marker' else 12)
-                    frame.margin_right = Pt(2 if role == 'list-marker' else 12)
+                    if role in MIDDLE_PANELS:
+                        frame.vertical_anchor = MSO_ANCHOR.MIDDLE
+                    else:
+                        frame.margin_top = Pt(9)
+                    if role in ('list-marker', 'list-keyword'):
+                        frame.paragraphs[0].alignment = PP_ALIGN.CENTER
+                    if role != 'list-marker':
+                        frame.margin_left = frame.margin_right = Pt(12)
                     shape.fill.solid()
                     shape.fill.fore_color.rgb = RGBColor.from_string(fill)
                     if ink:
@@ -901,7 +1184,9 @@ def write_pptx(source, profile, pages, directory):
                             for run in cell.text_frame.paragraphs[0].runs: run.font.color.rgb = RGBColor(255, 255, 255)
             elif element['kind'] == 'rule':
                 shape = slide.shapes.add_shape(1, x, y, w, h)
-                shape.fill.solid(); shape.fill.fore_color.rgb = RGBColor.from_string(profile['colors']['accent'])
+                shape.text_frame.auto_size = MSO_AUTO_SIZE.NONE
+                color = GUIDE_COLOR if element['name'].endswith(':guide') else profile['colors']['accent']
+                shape.fill.solid(); shape.fill.fore_color.rgb = RGBColor.from_string(color)
                 shape.line.fill.background()
             else:
                 raise ValueError(f"Unsupported layout element: {element['kind']}")
@@ -1113,11 +1398,19 @@ def write_preview(source, profile, pages, directory):
                 role = element['name'].rsplit(':', 1)[-1]
                 if role in PANEL_COLORS:
                     fill, ink = PANEL_COLORS[role]
-                    padding = '9pt 2pt 0 9pt' if role == 'list-marker' else '9pt 12pt 0'
+                    padding = '0 12pt' if role in MIDDLE_PANELS else '9pt 12pt 0'
+                    if role == 'list-marker':
+                        padding = '0;white-space:normal'
+                    if role in MIDDLE_PANELS:
+                        extra += 'display:grid;align-items:center;'
+                    if role in ('list-marker', 'list-keyword'):
+                        extra += 'text-align:center;'
                     extra += f'background:#{fill};padding:{padding};'
                     if ink:
                         extra += f'color:#{ink};'
                 content = ''.join(f'<div style="white-space:pre;min-height:1.4em">{styled_runs(line)}</div>' for line in element['line_runs']) if 'line_runs' in element else styled_runs(element['runs'])
+                if role in MIDDLE_PANELS:
+                    content = f'<span>{content}</span>'
                 markup.append(f'<div class="item text" data-object="{element["name"]}" style="{geometry};font-size:{element["size"]}pt;line-height:1.4;{extra}">{content}</div>')
             elif kind == 'image':
                 asset = assets[element['asset']]
@@ -1133,7 +1426,8 @@ def write_preview(source, profile, pages, directory):
                     markup.append('</tr>')
                 markup.append('</table>')
             else:
-                markup.append(f'<div class="item" style="{geometry};background:#c74634"></div>')
+                color = GUIDE_COLOR if element['name'].endswith(':guide') else profile['colors']['accent']
+                markup.append(f'<div class="item" style="{geometry};background:#{color}"></div>')
         markup.append(f'<div class="item" style="left:60pt;top:507pt;font-size:8pt">{number}　{html.escape(profile["pptx"]["copyright"])}　 ·　{profile["sample_metadata"]["footer"]}</div></section>')
     (directory / 'ppt-layout-preview.html').write_text('\n'.join(markup), encoding='utf-8')
 

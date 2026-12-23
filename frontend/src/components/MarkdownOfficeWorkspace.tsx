@@ -209,7 +209,7 @@ export default function MarkdownOfficeWorkspace({ snapshot, onClose, onReading, 
         <p>默认保留全文，不做 AI 摘要；不自动填写作者、版本或保密级别。沿用模板版权年份，不自动加入 SOD 专用声明。</p>
         <p>文字和表格可编辑；图表/公式为 PNG，Mermaid 源码进入 PPT 备注。中文使用 Noto Sans CJK SC，未嵌入字体；Word 自动目录与自动列表编号暂未适配。外链图片请先上传到本系统。</p>
         <button className="slide-control" type="submit">应用设置并预览</button>
-      </form> : panel === "directory" ? <nav className="slide-directory">{preview?.pages.map((item, i) => <button key={i} type="button" aria-current={i === index ? "page" : undefined} onClick={() => changePage(i)}><span>{i + 1}</span><span>{item.title}</span></button>)}</nav> : page && source && <OfficePageText page={page} assets={source.assets} />}
+      </form> : panel === "directory" ? <nav className="slide-directory">{preview?.pages.map((item, i) => <button key={i} type="button" aria-current={i === index ? "page" : undefined} onClick={() => changePage(i)}><span>{i + 1}</span><span>{item.title}</span></button>)}</nav> : page && source && <OfficePageText page={page} source={source} />}
     </section></div>}
   </div>;
 }

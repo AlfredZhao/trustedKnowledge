@@ -3,6 +3,27 @@
 This file records bugs that were easy to reintroduce, especially when the fix depends on a non-obvious ordering, database driver behavior, or cross-module contract.
 Use it as a checklist before changing nearby code.
 
+## AIBS 数学公式应在生成图片时验证字形和边界
+
+- 症状与触发：Attention 等含运算符、分式及末尾斜体字母的公式，等号与 softmax 重叠，末尾 V 不完整；列表行内公式前的短标记也可能溢出。
+- 根因：克隆计算样式并筛选字体格式后，图片中数学字体与原 DOM 排版度量不一致；短文本框未留足两侧内边距。仅扩大图片边距不能恢复字距。
+- 安全模式：保留 KaTeX 结构和相对尺寸，等待字体就绪后测量可见范围，在独立容器中嵌入样式和字体再转 PNG，文本测量计入左右边距。
+- 防线：浏览器测试 `Attention formula` 检查等号两条独立笔画、末尾字母与右边距及混合列表溢出；`real browser IR` 覆盖图形导出。
+
+## AIBS 标题和正文分区不能把冒号留在正文开头
+
+- 症状与触发：把 `**观点**：说明` 分栏时正文出现孤立冒号。
+- 根因：只用加粗范围切分，未考虑加粗范围内外的分隔符。
+- 安全模式：只在分区边界计算标题末端和正文起点，不改原始 runs，不清理正文中的时间、比例和 URL。
+- 防线：`test_list_separators_are_visual_only_and_scoped_to_the_label_boundary` 覆盖四种写法，`AIBS measured grids` 验证展开时还原。
+
+## AIBS 列表不能因嵌套或标题占位丢失样式
+
+- 症状与触发：相邻四级标题带短列表时第二组标题留在页尾，列表变回普通圆点；多层列表整组丢失背景。
+- 根因：卡片预排遇到任意非零层级或剩余空间不足直接返回空，标题已单独输出。
+- 安全模式：先按组测量再输出；短组并排，深层按父子关系预留空间。竖条只作装饰，展开本页从原始块还原标记，不重复或改写正文。
+- 防线：脚本测试 `test_tree_cards_keep_siblings_and_deep_order`、`test_prose_paginates_losslessly_and_rails_follow_multiline_bodies` 和浏览器 `AIBS tree cards` 覆盖层级、分页、标记及桌面/移动端边界。
+
 ## 新环境保存模型配置不能依赖旧版配置表
 
 - **Symptom**：在管理界面首次保存执行模型时报 `Oracle rejected the LLM config update`，错误包含 `ORA-06550` 和 `ORA-00942: table or view does not exist`。

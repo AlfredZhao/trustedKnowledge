@@ -16,10 +16,15 @@
 .office-canvas-stage { display: flex; align-items: center; justify-content: center; width: 100%; height: 100%; min-width: 0; min-height: 0; overflow: hidden; }
 .office-canvas { position: absolute; top: 0; left: 0; width: 960px; height: 540px; transform-origin: top left; overflow: hidden; flex: none; line-height: 1.4; }
 .office-canvas img { max-width: none; }
-.office-canvas-text[data-office-object$=":list-marker"] { background: #f9e6df; color: #c74634; padding: 9px 2px 0 9px; }
-.office-canvas-text:is([data-office-object$=":list-label"], [data-office-object$="-title"]) { background: #f2e9de; padding: 9px 12px 0; }
+.office-canvas-text[data-office-object$=":list-marker"] { background: #f9e6df; color: #c74634; display: grid; place-items: center; padding: 0; white-space: normal; }
+.office-canvas-text:is([data-office-object$=":prose"], [data-office-object$=":tree-leaf"]) { background: #faf8f5; padding: 9px 12px 0; }
+.office-canvas-text[data-office-object$=":tree-branch"] { background: #f4f1ed; padding: 9px 12px 0; }
+.office-canvas-text:is([data-office-object$=":prose-lead"], [data-office-object$=":list-label"], [data-office-object$="-title"]) { background: #f2e9de; padding: 9px 12px 0; }
 .office-canvas-text:is([data-office-object$="-body"], [data-office-object$=":step-side"], [data-office-object$=":snippet"]) { background: #f4f1ed; padding: 9px 12px 0; }
 .office-canvas-text[data-office-object$=":metric-body"] { color: #a63726; }
+.office-canvas-text:is([data-office-object$=":list-keyword"], [data-office-object$=":list-label"], [data-office-object$=":list-body"], [data-office-object$=":list-grid"], [data-office-object$=":list-compact"]) { display: grid; align-items: center; padding: 0 12px; }
+.office-canvas-text[data-office-object$=":list-keyword"] { background: #f2e9de; text-align: center; }
+.office-canvas-text:is([data-office-object$=":list-grid"], [data-office-object$=":list-compact"]) { background: #f4f1ed; }
 .office-canvas-text[data-office-object$=":takeaway"] { background: #f9e6df; padding: 9px 12px 0; }
 .office-canvas-text[data-office-object$=":explanation"] { background: #e9f1ef; padding: 9px 12px 0; }
 .office-canvas-text { padding: 1px 3px; white-space: pre-wrap; overflow: hidden; overflow-wrap: anywhere; }

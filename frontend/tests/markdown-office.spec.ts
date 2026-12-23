@@ -255,7 +255,7 @@ test("AIBS list cards align claims with explanations and keep the summary", asyn
 });
 
 test("AIBS export preserves mixed nested lists as separately indented editable paragraphs", async ({ page, context }) => {
-  const state = { requests: [] as any[], downloads: 0, external: [] as string[] };
+  const state = { requests: [] as any[], downloads: 0, external: [] as string[], real: true };
   await routeApp(context, state);
   await openOffice(page, "# 嵌套列表\n\n1. 父级一\n   - 子级一\n     3. 三级从三开始\n   - 子级二\n2. 父级二");
   await expect(page.locator(".office-canvas")).toBeVisible();
@@ -267,10 +267,16 @@ test("AIBS export preserves mixed nested lists as separately indented editable p
     ["ul", 1, "• ", "子级二"],
     ["ol", 0, "2. ", "父级二"],
   ]);
-  const positions = await page.locator(".office-canvas-text").evaluateAll(nodes => nodes
-    .filter(node => ["1. 父级一", "• 子级一", "3. 三级从三开始"].includes(node.textContent || ""))
-    .map(node => Number.parseFloat((node as HTMLElement).style.left)));
-  expect(positions).toEqual([60, 82, 104]);
+  await page.getByLabel("跳转页码").fill("2");
+  await page.getByLabel("跳转页码").press("Enter");
+  const tree = page.locator('.office-canvas-text[data-office-object*=":tree-"]');
+  await expect(tree).toHaveText(["1. 父级一", "子级一", "3. 三级从三开始", "子级二", "2. 父级二"]);
+  const [parent, child, leaf, sibling, next] = await tree.evaluateAll(nodes =>
+    nodes.map(node => Number.parseFloat((node as HTMLElement).style.left)));
+  expect(parent).toBeLessThan(child);
+  expect(child).toBeLessThan(leaf);
+  expect(child).toBe(sibling);
+  expect(parent).toBe(next);
 });
 
 for (const viewport of [{ width: 1440, height: 900 }, { width: 320, height: 568 }, { width: 844, height: 390 }]) {
@@ -510,6 +516,7 @@ for (const size of [{ width: 1440, height: 900 }, { width: 390, height: 844 }, {
       await expect(page.getByRole("dialog", { name: "模板目录", exact: true })).toBeVisible();
       await page.getByRole("button", { name: "返回放映", exact: true }).press("Escape");
       await expect(page.locator(".office-screen")).toHaveClass(/slide-presenting/);
+      await page.mouse.move(size.width / 2, size.height - 8);
       await page.getByRole("button", { name: "展开本页", exact: true }).click();
       await expect(page.getByRole("dialog", { name: "本页详细内容", exact: true })).toContainText("第二页");
       await page.getByRole("button", { name: "返回放映", exact: true }).click();
@@ -517,6 +524,9 @@ for (const size of [{ width: 1440, height: 900 }, { width: 390, height: 844 }, {
       await expect(page.locator(".slide-presentation-count")).toHaveText("1 / 2");
       await page.locator(".office-screen").press("ArrowRight");
       await expect(page.locator(".slide-presentation-count")).toHaveText("2 / 2");
+      // Keyboard navigation does not reveal the floating toolbar.
+      await page.mouse.move(size.width / 2, size.height - 8);
+      await expect(page.locator(".slide-presentation-controls")).toHaveAttribute("data-visible", "true");
       await page.getByRole("button", { name: "退出放映", exact: true }).click();
       await expect(page.locator(".office-screen")).not.toHaveClass(/slide-presenting/);
       await expect(page.locator(".office-canvas")).toContainText("第二页");
@@ -530,3 +540,115 @@ for (const size of [{ width: 1440, height: 900 }, { width: 390, height: 844 }, {
     });
   }
 }
+
+test("AIBS tree cards, prose panels and multiline rails fit the fixed canvas", async ({ page, context }) => {
+  await routeApp(context, { requests: [], downloads: 0, external: [], real: true });
+  const prose = "建立统一知识治理机制，确保知识内容持续更新并可追溯。".repeat(4);
+  const markdown =
+    ["# 排版", "## 分组", "1. 资料\n    - 文档\n    - 图片\n2. 应用\n    - 检索\n    - 推荐",
+     "## 四级标题", "#### 数据基础能力", "- 采集\n- 清洗\n- 标准化", "#### 智能服务能力", "- 检索\n- 问答\n- 分析",
+     "## 长文", prose, prose, "## 卡片", "- " + prose + "\n- 检索\n- 推荐"].join("\n\n");
+  await openOffice(page, markdown);
+  const canvas = page.locator(".office-canvas");
+  await expect(canvas).toBeVisible({ timeout: 30000 });
+  for (const width of [1440, 390]) {
+    await page.setViewportSize({ width, height: 844 });
+    await page.evaluate(dark => { document.documentElement.dataset.theme = dark ? "dark" : "light"; }, width === 390);
+    for (const [i, role] of ["tree-title", "tree-title", "prose-lead", "list-body"].entries()) {
+      await page.getByLabel("跳转页码").fill(String(i + 2));
+      await page.getByLabel("跳转页码").press("Enter");
+      await expect(canvas.locator(`[data-office-object$=":${role}"]`).first()).toBeVisible();
+      if (i === 1) {
+        await expect(canvas.locator('[data-office-object$=":tree-title"]')).toHaveText(["数据基础能力", "智能服务能力"]);
+        await expect(canvas.locator('[data-office-object$=":tree-branch"]')).toHaveCount(6);
+      }
+      await expect(canvas).not.toContainText("•");
+      expect(await canvas.locator(".office-canvas-text").evaluateAll(nodes =>
+        nodes.every(n => n.scrollHeight <= n.clientHeight && n.scrollWidth <= n.clientWidth))).toBeTruthy();
+      await reachable(page);
+    }
+  }
+});
+
+test("Attention formula preserves the equals sign and final V", async ({ page, context }, testInfo) => {
+  const state = { requests: [] as any[], downloads: 0, external: [] as string[], real: true };
+  await routeApp(context, state);
+  await openOffice(page, String.raw`# 公式
+
+$$
+\operatorname{Attention}(Q,K,V)=
+\operatorname{softmax}
+\left(
+\frac{QK^{T}}{\sqrt{d_k}}
+\right)V
+$$
+
+## 行内公式
+
+- 当 $s \geq 0.9$ 时，判定为高度相关。
+- 当 $s < 0.7$ 时，建议补充条件。`);
+  await expect(page.locator(".office-canvas")).toBeVisible({ timeout: 15000 });
+  const asset = state.requests[0].source.assets[0];
+  await writeFile(testInfo.outputPath("attention.png"), Buffer.from(asset.data, "base64"));
+  const ink = await page.evaluate(async data => {
+    const image = new Image();
+    image.src = "data:image/png;base64," + data;
+    await image.decode();
+    const canvas = document.createElement("canvas");
+    const w = canvas.width = image.width, h = canvas.height = image.height;
+    const ctx = canvas.getContext("2d")!;
+    ctx.drawImage(image, 0, 0);
+    const pixels = ctx.getImageData(0, 0, w, h).data;
+    const columns = Array.from({ length: w }, () => [] as number[]);
+    for (let x = 0; x < w; x++) for (let y = 0; y < h; y++) {
+      if (pixels[4 * (y * w + x)] < 140) columns[x].push(y);
+    }
+    // The isolated equals sign must have two thin strokes, not the softmax glyphs.
+    const center = columns.slice(Math.floor(w * .47), Math.ceil(w * .52));
+    const rows = new Set(center.flat());
+    return {
+      strokes: [...rows].filter(y => !rows.has(y - 1)).length,
+      gaps: [center.slice(0, 3), center.slice(-3)].every(side => side.flat().length === 0),
+      trailingInk: columns.slice(Math.floor(w * .935)).flat().length,
+      margin: columns.slice(-6).flat().length,
+    };
+  }, asset.data);
+  expect(ink.strokes).toBe(2);
+  expect(ink.gaps).toBeTruthy();
+  expect(ink.trailingInk).toBeGreaterThan(50);
+  expect(ink.margin).toBe(0);
+  await page.getByLabel("跳转页码").fill("3");
+  await page.getByLabel("跳转页码").press("Enter");
+  await expect(page.locator(".office-canvas")).toContainText("高度相关");
+  expect(await page.locator(".office-canvas-text").evaluateAll(nodes =>
+    nodes.every(n => n.scrollHeight <= n.clientHeight + 1 && n.scrollWidth <= n.clientWidth + 1))).toBeTruthy();
+});
+
+test("AIBS measured grids, compact groups and split punctuation", async ({ page, context }) => {
+  await routeApp(context, { requests: [], downloads: 0, external: [], real: true });
+  const list = (n: number) => Array.from({ length: n }, (_, i) => "- 企业知识管理能力" + (i + 1)).join("\n");
+  await openOffice(page, [
+    "# 排版", "## 关键词", "- 可信\n- 智能\n- 融合", "## 网格", list(6), "## 分组", list(5),
+    "## 观点", "- **提升效率**：通过智能问答提高工作效率。\n- **风险控制:** 保留原始资料及证据。",
+  ].join("\n\n"));
+  const canvas = page.locator(".office-canvas");
+  await expect(canvas).toBeVisible({ timeout: 15000 });
+  for (const width of [1440, 390]) {
+    await page.setViewportSize({ width, height: 844 });
+    await page.evaluate(dark => { document.documentElement.dataset.theme = dark ? "dark" : "light"; }, width === 390);
+    for (const [i, role] of ["list-keyword", "list-grid", "list-compact", "compare-title"].entries()) {
+      await page.getByLabel("跳转页码").fill(String(i + 2));
+      await page.getByLabel("跳转页码").press("Enter");
+      const items = canvas.locator(`[data-office-object$=":${role}"]`);
+      await expect(items).toHaveCount([3, 6, 5, 2][i]);
+      if (i === 1) expect(await items.evaluateAll(nodes => new Set(nodes.map(n => n.getBoundingClientRect().x)).size)).toBe(3);
+      if (i === 3) await expect(canvas).not.toContainText(/[:：]/);
+      expect(await canvas.locator(".office-canvas-text").evaluateAll(nodes =>
+        nodes.every(n => n.scrollHeight <= n.clientHeight && n.scrollWidth <= n.clientWidth))).toBeTruthy();
+      await reachable(page);
+    }
+  }
+  await page.getByRole("button", { name: "展开本页" }).click();
+  await expect(page.locator(".office-page-text")).toContainText("提升效率：通过智能问答");
+  await expect(page.locator(".office-page-text")).toContainText("风险控制: 保留");
+});

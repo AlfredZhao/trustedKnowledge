@@ -86,6 +86,8 @@ def validate(directory: Path) -> dict:
     reconstructed = defaultdict(str)
     table_rows = defaultdict(list)
     seen_headers = set()
+    graphical_bullets = set()
+    label_ends = {}
     assets = {asset['id']: asset for asset in source['assets']}
     actual_ppt_links = set()
     for slide, page in zip(prs.slides, plan['pages']):
@@ -107,6 +109,9 @@ def validate(directory: Path) -> dict:
             for key, actual in [('x', shape.left), ('y', shape.top), ('w', shape.width), ('h', shape.height)]:
                 if abs(actual / 12700 - element[key]) > .15: errors.append(f'Geometry differs: {shape.name}/{key}')
             if element['kind'] == 'text':
+                if shape.name.endswith((':list-body', ':list-keyword', ':list-grid', ':list-compact',
+                                        ':metric-title', ':compare-title', ':tree-title', ':tree-branch', ':tree-leaf')):
+                    graphical_bullets.add(block)
                 actual = shape.text.replace('\v', '\n')
                 original = text_of(element['runs'])
                 expected = '\n'.join(text_of(line) for line in element['line_runs']) if 'line_runs' in element else original
@@ -114,6 +119,8 @@ def validate(directory: Path) -> dict:
                 if 'line_runs' in element and ''.join(text_of(line) for line in element['line_runs']) != original.replace('\n', ''):
                     errors.append(f'Heading text lost during line layout: {shape.name}')
                 if block: reconstructed[block] += original if 'line_runs' in element and actual == expected else actual
+                if shape.name.endswith((':list-label', ':step-title', ':metric-title', ':compare-title')):
+                    label_ends[block] = len(reconstructed[block])
             elif element['kind'] == 'image':
                 asset = assets[element['asset']]
                 if shape.image.blob != safe_asset(directory, asset['file']).read_bytes(): errors.append(f'PPT image differs: {shape.name}')
@@ -131,6 +138,16 @@ def validate(directory: Path) -> dict:
         if block['type'] == 'table':
             expected = [(i, [text_of(cell) for cell in row]) for i, row in enumerate(block['rows'])]
             if table_rows[block['id']] != expected: errors.append(f'Table rows lost/reordered: {block["id"]}')
+        elif block.get('list'):
+            key = block['id']
+            expected = token_text(block['runs']) if block['list'] == 'ul' and key in graphical_bullets else expected_block(block)
+            actual = reconstructed[key]
+            if actual != expected and key in label_ends:
+                # Only a single separator at the exact title/body boundary may be absent.
+                end = label_ends[key]
+                expected = expected[:end] + re.sub(r'^\s*[:：]\s*', '', expected[end:], count=1)
+            if actual != expected:
+                errors.append(f"PPT list text lost/changed: {block['id']}")
         elif block['type'] not in ('rule', 'break') and reconstructed[block['id']] != expected_block(block):
             errors.append(f'PPT source-IR block lost/changed: {block["id"]}')
     checks.append('Editable PPT text, code whitespace, Mermaid speaker-note source, inline-asset order, table row coverage, embedded image bytes and shape bounds')
