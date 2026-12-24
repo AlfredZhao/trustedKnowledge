@@ -633,8 +633,13 @@ class Planner:
             for b, runs, h in items:
                 if runs is not None:
                     title = b['type'] == 'heading'
-                    self.panel(b, 'column-title' if title else 'column-body', runs,
-                               x, y, w, h, 17, bold=title)
+                    marker = self.side_marker(b, 17)
+                    # Preserve the measured row and the space reserved for adjacent media.
+                    if marker and self.side_height(b, w - marker, 17) <= h:
+                        self.side_card(b, x, y, w, h, marker, 17)
+                    else:
+                        self.panel(b, 'column-title' if title else 'column-body', runs,
+                                   x, y, w, h, 17, bold=title)
                 elif b['type'] == 'code':
                     h = next(slots)
                     self.place_code_window(b, x, y, w, h)
@@ -1142,14 +1147,37 @@ class Planner:
             self.y += h + gap
         return items
 
+    def side_marker(self, block, size):
+        if (block.get('listLevel') or block.get('quote') or not block.get('prefix')
+                or any('asset' in r for r in block.get('runs', []))):
+            return 0
+        if block.get('list') == 'ul':
+            return 4
+        if block.get('list') == 'ol':
+            width = max(44, self.metrics.width(block['prefix'], size) + 12)
+            return width if width <= 90 else 0
+        return 0
+
+    def side_height(self, block, width, size):
+        return len(self.body_lines(block['runs'], width - 36, size)) * size * 1.4 + 22
+
+    def side_card(self, block, x, y, width, height, marker, size, role='list-body'):
+        if block['list'] == 'ul':
+            self.rail(x, y, height, marker)
+        else:
+            self.panel(block, 'list-marker', [{'text': block['prefix']}], x, y,
+                       marker, height, size, bold=True)
+        self.panel(block, role, block['runs'], x + marker, y, width - marker, height, size)
+
     def graphic_steps(self, blocks):
-        if not 2 <= len(blocks) <= 5 or not sequential(blocks):
+        if not 2 <= len(blocks) <= 5 or len({b.get('list') for b in blocks}) != 1:
             return None
-        marker = max(44, max(self.metrics.width(b['prefix'], 18) for b in blocks) + 12)
-        if marker > 90:
+        markers = [self.side_marker(b, 18) for b in blocks]
+        if not all(markers):
             return None
+        marker = max(markers)
         width = self.box[2] * .38 - marker
-        heights = [self.panel_height(text_of(b['runs']), width, 18) for b in blocks]
+        heights = [self.side_height(b, width, 18) for b in blocks]
         total = sum(heights) + 8 * (len(blocks) - 1)
         return (marker, heights, total) if total <= self.box[3] else None
 
@@ -1250,11 +1278,9 @@ class Planner:
         text_y = self.y + max(0, (pair_height - text_height) / 2)
         if steps:
             marker, heights, _ = steps
+            role = 'step-side' if sequential(text_blocks) else 'list-body'
             for block, h in zip(text_blocks, heights):
-                self.panel(block, 'list-marker', [{'text': block['prefix']}], self.box[0], text_y,
-                           marker, h, 18, bold=True)
-                self.panel(block, 'step-side', block['runs'], self.box[0] + marker, text_y,
-                           left_width - marker, h, 18)
+                self.side_card(block, self.box[0], text_y, left_width, h, marker, 18, role)
                 text_y += h + 8
         for block, runs, indent, height, size, code in text_parts:
             element = {'kind': 'text', 'block': block['id'], 'x': self.box[0] + indent, 'y': text_y,

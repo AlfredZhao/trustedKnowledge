@@ -186,23 +186,45 @@ test("AIBS list cards choose metrics, comparisons, code and illustrated steps", 
     "## 订单处理流程", "1. 接单：核对配送信息。\n2. 分拣：扫描商品条码。\n3. 出库：登记物流单号。",
     "## 操作演示", "1. **接收订单** 核对配送信息。\n2. **完成分拣** 扫描商品条码。\n3. **确认出库** 登记物流单号。",
     "![今日进度](/api/media/abcdefghijklmnopqrstuvwx12345678/content)",
+    ...[false, true].flatMap(explicit => [
+      explicit ? "## 手动双栏" : "## 自动图文", ...(explicit ? ["<!-- columns: 40/60 -->"] : []),
+      "- **可信数据**：核对来源。\n- **知识检索**：匹配依据。\n- **智能决策**：生成建议。",
+      ...(explicit ? ["<!-- column -->"] : []),
+      "![平台配图](/api/media/abcdefghijklmnopqrstuvwx12345678/content)",
+      ...(explicit ? ["<!-- endcolumns -->"] : []),
+    ]),
   ].join("\n\n"));
   const canvas = page.locator(".office-canvas");
   await expect(canvas).toBeVisible({ timeout: 15000 });
   for (const width of [1440, 390]) {
     await page.setViewportSize({ width, height: 844 });
     await page.evaluate(theme => { document.documentElement.dataset.theme = theme; }, width === 390 ? "dark" : "light");
-    for (const [i, role] of ["metric-body", "compare-body", "snippet", "step-body", "step-side"].entries()) {
+    for (const [i, role] of ["metric-body", "compare-body", "snippet", "step-body", "step-side", "list-body", "list-body"].entries()) {
       await page.getByLabel("跳转页码").fill(String(i + 2));
       await page.getByLabel("跳转页码").press("Enter");
-      await expect(canvas.locator(`[data-office-object$=":${role}"]`)).toHaveCount([3, 2, 1, 3, 3][i]);
+      await expect(canvas.locator(`[data-office-object$=":${role}"]`)).toHaveCount([3, 2, 1, 3, 3, 3, 3][i]);
       if (i === 0) await expect(canvas.locator('[data-office-object$=":takeaway"]')).toContainText("结论");
       if (i === 2) await expect(canvas.locator('[data-office-object$=":explanation"]')).toContainText("说明");
       if (i === 4) await expect(canvas.getByAltText("今日进度")).toBeVisible();
+      if (i >= 5) {
+        const picture = canvas.getByRole("img", { name: "平台配图" });
+        await expect(picture).toBeVisible();
+        const box = (await picture.boundingBox())!;
+        const card = (await canvas.locator('[data-office-object$=":list-body"]').first().boundingBox())!;
+        expect(card.x + card.width).toBeLessThan(box.x);
+        expect(box.width / box.height).toBeCloseTo(16 / 9, 1);
+        await expect(canvas).not.toContainText("•");
+        expect(await canvas.locator('[data-office-object$=":list-body"]').evaluateAll(nodes =>
+          nodes.every(n => {
+            const rail = n.previousElementSibling?.getBoundingClientRect();
+            const body = n.getBoundingClientRect();
+            return rail && Math.abs(rail.right - body.left) < 1 && Math.abs(rail.height - body.height) < 1;
+          }))).toBeTruthy();
+      }
       expect(await canvas.locator(".office-canvas-text").evaluateAll(nodes =>
         nodes.every(n => n.scrollHeight <= n.clientHeight && n.scrollWidth <= n.clientWidth))).toBeTruthy();
       await reachable(page);
-      if (width === 1440) await canvas.screenshot({ path: testInfo.outputPath(role + ".png") });
+      if (width === 1440) await canvas.screenshot({ path: testInfo.outputPath(role + "-" + i + ".png") });
     }
   }
 });

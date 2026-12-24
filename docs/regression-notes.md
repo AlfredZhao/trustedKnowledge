@@ -3,6 +3,13 @@
 This file records bugs that were easy to reintroduce, especially when the fix depends on a non-obvious ordering, database driver behavior, or cross-module contract.
 Use it as a checklist before changing nearby code.
 
+## AIBS 图文双栏列表
+
+- 症状与触发：单层无序列表右侧配图正常，左侧却显示原始圆点。
+- 根因：图文组合先于通用卡片排版，只识别连续编号；显式双栏把前缀拼入正文。
+- 安全模式：按栏宽扣除竖条或编号后测量正文，显式双栏不挤占原有图片空间，嵌套项不扁平化。
+- 回归：`markdown-office.spec.ts` 的 `illustrated steps` 验证自动与显式双栏的卡片、竖条、图片比例及桌面和手机边界。
+
 ## AIBS 表格与结论、单页约束、右侧单图
 
 - 症状与触发：首列长文本导致整行出现大片空白，结论在续页孤立居中；单图被左侧代码高度限制。

@@ -9,7 +9,7 @@ The format follows the common GitHub changelog convention inspired by
 
 ## 本次版本更新
 
-### [Unreleased]
+### [1.0.8] - 2026-12-24
 
 #### Added / 新增
 
@@ -41,6 +41,8 @@ The format follows the common GitHub changelog convention inspired by
 - AIBS 预览和 PPTX 将普通列表排成浅色卡片，支持加粗观点与说明左右对照、短项并排和长项通栏，保留原编号与可编辑文字。
 
 #### Fixed / 修复
+
+- 修复 AIBS 自动图文和显式双栏中单层列表显示为普通段落的问题，预览和 PPTX 共用卡片样式。
 
 - 修复 AIBS 双栏独占剩余页高、引言或结论被迫另起一页的问题。结束双栏即恢复全宽，长代码为后续内容留出空间。
 
